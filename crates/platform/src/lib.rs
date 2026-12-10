@@ -25,6 +25,8 @@ pub mod owner;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod process;
 #[cfg(unix)]
+mod sigmask;
+#[cfg(unix)]
 mod sigpipe;
 mod sockopt;
 mod sparse;
@@ -69,6 +71,8 @@ pub use nosplice::SplicePipe;
 pub use observer::SocketObserver;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub use process::run_quiet;
+#[cfg(unix)]
+pub use sigmask::unblock_control_signals;
 #[cfg(unix)]
 pub use sigpipe::ignore_sigpipe;
 pub use sockopt::{

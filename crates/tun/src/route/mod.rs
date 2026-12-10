@@ -1,4 +1,15 @@
+#[cfg_attr(
+    not(windows),
+    allow(
+        dead_code,
+        reason = "only Windows enforces it; the tests run it anywhere"
+    )
+)]
+mod binding;
 mod desktop;
+#[cfg(windows)]
+#[allow(unsafe_code, reason = "IP Helper is a C API")]
+mod ip_helper;
 mod linux;
 mod ranges;
 mod strict;
@@ -20,6 +31,7 @@ use concord_common::sync::lock;
 
 use crate::options::{Prefix, TunOptions};
 
+pub use binding::InterfaceBinding;
 pub use desktop::{ManagerBackend, plan_desktop};
 pub use linux::plan_linux;
 pub use ranges::{excluded_uids, subtract};
@@ -107,6 +119,8 @@ pub enum Step {
     },
     /// Windows firewall filters for `strict-route`; they live as long as the session.
     StrictRoute(StrictRoute),
+    /// Weak host send off on the other Windows interfaces for as long as the session lives.
+    InterfaceBinding(InterfaceBinding),
 }
 
 impl Step {
@@ -127,6 +141,9 @@ impl Step {
             Step::Dns { ifname, .. } => format!("dns on {ifname}"),
             Step::RpFilter { ifname } => format!("rp_filter on {ifname}"),
             Step::StrictRoute(strict) => format!("strict-route on interface {}", strict.if_index),
+            Step::InterfaceBinding(binding) => {
+                format!("interface binding for {}", binding.tun_name)
+            }
         }
     }
 }
@@ -194,7 +211,8 @@ pub struct Plan {
 }
 
 impl Plan {
-    /// After the routes, before the rules (sing-tun `611d83b7` `tun_linux.go:398-412`).
+    /// After the routes, before the rules (sing-tun `611d83b7` `tun_linux.go:398-412`). Only
+    /// Linux plans have rules; elsewhere the position changes nothing.
     fn sweep_at(&self) -> usize {
         self.steps
             .iter()

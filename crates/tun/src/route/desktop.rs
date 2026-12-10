@@ -1,5 +1,5 @@
 use super::ranges::auto_route_ranges;
-use super::{IfaceInfo, Os, Plan, RouteSpec, RouteUndo, Step, StrictRoute};
+use super::{IfaceInfo, InterfaceBinding, Os, Plan, RouteSpec, RouteUndo, Step, StrictRoute};
 use crate::options::{Prefix, TunOptions};
 
 /// Routes for macOS and Windows: one entry per range pointing at the interface. macOS routes by
@@ -22,7 +22,16 @@ pub fn plan_desktop(os: Os, options: &TunOptions, iface: &IfaceInfo) -> Plan {
             .first()
             .and_then(|first| first.next_host().or(Some(first.addr())))
     };
-    for dest in auto_route_ranges(options, os) {
+    let ranges = auto_route_ranges(options, os);
+    // Ahead of the routes, which would take in what an interface that ignores binding sends
+    // (sing-tun `611d83b7` `tun_windows.go:204-205`).
+    if !darwin {
+        plan.steps
+            .push(Step::InterfaceBinding(InterfaceBinding::new(
+                iface, &ranges,
+            )));
+    }
+    for dest in ranges {
         let gateway = if darwin {
             None
         } else if dest.is_ipv4() {
@@ -117,6 +126,8 @@ mod manager {
     pub struct ManagerBackend {
         #[cfg(windows)]
         wfp: Option<super::super::wfp::Wfp>,
+        #[cfg(windows)]
+        binding: Option<super::super::ip_helper::Enforcement>,
         #[cfg(target_os = "macos")]
         dns: Option<super::super::system_dns::Registration>,
     }
@@ -186,6 +197,27 @@ mod manager {
                 }
                 return Ok(());
             }
+            #[cfg(windows)]
+            if let Step::InterfaceBinding(binding) = step {
+                match op {
+                    Op::Add => {
+                        let binding = binding.clone();
+                        let enforcement = tokio::task::spawn_blocking(move || {
+                            super::super::ip_helper::enforce(binding)
+                        })
+                        .await
+                        .map_err(io::Error::other)??;
+                        self.binding = Some(enforcement);
+                    }
+                    Op::Delete => {
+                        let enforcement = self.binding.take();
+                        tokio::task::spawn_blocking(move || drop(enforcement))
+                            .await
+                            .map_err(io::Error::other)?;
+                    }
+                }
+                return Ok(());
+            }
             #[cfg(target_os = "macos")]
             if let Step::Dns { ifname, servers } = step {
                 match op {
@@ -228,6 +260,7 @@ mod manager {
 
 #[cfg(test)]
 mod tests {
+    use super::super::Family;
     use super::*;
 
     fn options() -> TunOptions {
@@ -299,7 +332,7 @@ mod tests {
         let plan = plan_desktop(Os::Windows, &options(), &iface());
         assert_eq!(dests(&plan), ["0.0.0.0/0"]);
         assert!(matches!(
-            &plan.steps[0],
+            &plan.steps[1],
             Step::Route(RouteSpec { gateway: Some(gateway), .. }) if gateway.to_string() == "198.18.0.2"
         ));
     }
@@ -386,9 +419,34 @@ mod tests {
         o.inet4_address = vec![Prefix::parse("198.18.0.1/32").unwrap()];
         let plan = plan_desktop(Os::Windows, &o, &iface());
         assert!(matches!(
-            &plan.steps[0],
+            &plan.steps[1],
             Step::Route(RouteSpec { gateway: Some(gateway), .. }) if gateway.to_string() == "198.18.0.1"
         ));
+    }
+
+    #[test]
+    fn windows_enforces_interface_binding_in_the_routed_families_before_any_route() {
+        let binding = |options: &TunOptions| {
+            let plan = plan_desktop(Os::Windows, options, &iface());
+            match plan.steps.first() {
+                Some(Step::InterfaceBinding(binding)) => binding.clone(),
+                other => panic!("the first step is {other:?}"),
+            }
+        };
+        let mut o = options();
+        let v4 = binding(&o);
+        assert_eq!((v4.tun_index, v4.tun_name.as_str()), (14, "utun9"));
+        assert_eq!(v4.families, [Family::V4]);
+        o.inet6_address = vec![Prefix::parse("fdfe:dcba:9876::1/126").unwrap()];
+        assert_eq!(binding(&o).families, [Family::V4, Family::V6]);
+        o.route_exclude_address = vec![Prefix::parse("0.0.0.0/0").unwrap()];
+        assert_eq!(binding(&o).families, [Family::V6]);
+        assert!(
+            plan_desktop(Os::MacOs, &o, &iface())
+                .steps
+                .iter()
+                .all(|step| !matches!(step, Step::InterfaceBinding(_)))
+        );
     }
 
     #[test]

@@ -76,7 +76,7 @@ something, read the reference's path for a host that supplies it.
 | Area | Reference to read | Default path, not to be confused with |
 |---|---|---|
 | TUN stack | sing-box's sing-tun Go stack: `stack.go` (`""` and `"go"` select `NewGo`), `stack_go*.go`, `gtcpip/` | gVisor, `system` and `mixed` are optional stacks. mihomo `3c0d10a5` does not run this stack: its `tun` section defaults to `mips` (`config/config.go:548`, `listener/sing_tun/server.go:512`; metacubex/sing-tun `v0.4.29` `stack.go:45-47` builds metacubex/mipstack `9a80a07eaeb9`), so agreeing with sing-tun says nothing about what mihomo does |
-| TUN routes, rules and exclusions | sing-tun `611d83b7` `tun_linux.go` (`Start` `:375-415`, `Close` `:427-440`, `unsetRoute0` `:1227-1234`, `unsetRules` `:1236-1270`), `tun_darwin.go` (`setRoutes` `:518-558`, `unsetRoutes` `:564-586`), `tun_windows.go` (`Start` `:180-212`, `Close` `:676-701`); sing-box `v1.15.0-alpha.13` `adapter/lifecycle.go:128-142` and `protocol/tun/inbound.go:476`, `:513` for the close order | mihomo `listener/sing_tun` hands the device to sing-tun; it is not a separate reference |
+| TUN routes, rules and exclusions | sing-tun `611d83b7` `tun_linux.go` (`Start` `:375-415`, `Close` `:427-440`, `unsetRoute0` `:1227-1234`, `unsetRules` `:1236-1270`), `tun_darwin.go` (`setRoutes` `:518-558`, `unsetRoutes` `:564-586`), `tun_windows.go` (`Start` `:180-212`, `Close` `:676-701`), `tun_bind_windows.go`; sing-box `v1.15.0-alpha.13` `adapter/lifecycle.go:128-142` and `protocol/tun/inbound.go:476`, `:513` for the close order | mihomo `listener/sing_tun` hands the device to sing-tun; it is not a separate reference |
 | DNS hijack from TUN | sing-box `v1.15.0-alpha.13` `route/dns.go`, `protocol/dns/handle.go` and `dns/router.go` for handing a hijacked query to the resolver, its deadline and writing the reply back; mihomo `3c0d10a5` `listener/sing_tun/dns.go` for which queries are hijacked | |
 | HTTP/1 forward proxy inbound | mihomo `3c0d10a5` `listener/http/` (`server.go`, `proxy.go`, `client.go`, `upgrade.go`) for request framing, header rewriting, forwarding and retry; sing-box `v1.15.0-alpha.13` `protocol/http/inbound.go` for the listener's Go shape | `listener/mixed/mixed.go` reaches the same HTTP path; it is not a separate reference |
 | SOCKS inbound and listener reload | mihomo `3c0d10a5` `listener/socks/` (`tcp.go`, `udp.go`) for the SOCKS UDP association and what it announces, `listener/listener.go` for reloading a listener; sing-box `v1.15.0-alpha.13` `protocol/socks/inbound.go` for the listener's lifecycle | |
@@ -339,6 +339,20 @@ Concord already takes these from the references; keep them unless the reference 
   `route-exclude-address`; a profile that leaves the range out of the TUN's routes sends it elsewhere, as in
   sing-tun (`:113-121`, `:144-159`). `windows_adds_every_route_with_metric_zero` holds the routes and
   `the_device_address_comes_from_the_fake_ip_range` the address.
+
+- [language-neutral] **Windows TUN interface binding** follows sing-tun `611d83b7` `enforceInterfaceBinding`
+  (`tun_bind_windows.go:35-89`), since tcpip.sys ignores `IP_UNICAST_IF` on an interface with forwarding or weak
+  host send: before the routes go in (`tun_windows.go:192-205`) and on every interface change (`:194-196`), weak
+  host send goes off on every interface but the TUN's in the families the TUN has routes of, writing that field
+  alone (`tun_bind_windows.go:106-114`); forwarding on the default interface is warned about once for each
+  interface and family and left on; closing turns weak host send back on where it was turned off
+  (`:91-104`, `tun_windows.go:689-695`). sing-tun passes again when its monitor reports another default interface
+  (`:201-203`). Concord has no such monitor on Windows, so each route change, which is what moves the default,
+  wakes the same pass; changes that arrive during one are taken by a single next one. mihomo's sing-tun v0.4.29
+  has none of this. `weak_host_send_goes_off_beside_the_tun_in_the_routed_families`,
+  `forwarding_on_the_default_interface_is_warned_about_once_and_left_on`,
+  `dropping_it_restores_what_it_turned_off_and_is_still_there` and
+  `windows_enforces_interface_binding_in_the_routed_families_before_any_route` hold it.
 
 - [language-neutral] **TUN interface addresses** follow sing-tun `611d83b7`: every prefix of each family goes on the
   interface, one at a time on Linux and macOS (`tun_linux.go:181-194`, `tun_darwin.go:269`, `:305`) and as one list

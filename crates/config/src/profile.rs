@@ -220,44 +220,49 @@ fn parse_provider_proxies(
                 "parse proxy provider {} error: proxy {index}: ",
                 provider.name
             );
-            match parse_proxy(mapping, &options.capabilities)
-                .map_err(|err| err.prefixed(&prefix))?
-            {
-                ProxyParse::Ok(def) => {
-                    report_proxy_notes(
-                        report,
-                        &def,
-                        &format!("proxy-providers.{}[{index}]", provider.name),
-                    );
-                }
-                ProxyParse::Quarantined { name, kind, reason } => {
-                    report.add(quarantine_notice(
-                        format!("proxy-providers.{}[{index}]", provider.name),
-                        &name,
-                        &reason,
-                    ));
-                    quarantined.push(Quarantined {
-                        index: Some(index),
-                        provider: Some(provider.name.clone()),
-                        name,
-                        kind,
-                        reason,
-                    });
-                }
+            let parsed =
+                parse_proxy(mapping, &options.capabilities).map_err(|err| err.prefixed(&prefix))?;
+            report.provider_node(&provider.name, index, &parsed);
+            if let ProxyParse::Quarantined { name, kind, reason } = parsed {
+                quarantined.push(Quarantined {
+                    index: Some(index),
+                    provider: Some(provider.name.clone()),
+                    name,
+                    kind,
+                    reason,
+                });
             }
         }
     }
     Ok(())
 }
 
-fn report_proxy_notes(report: &mut LoadReport, def: &ProxyDef, path: &str) {
-    for note in proxy_notes(def) {
+fn node_notices(def: &ProxyDef, path: &str) -> impl Iterator<Item = Notice> {
+    proxy_notes(def).into_iter().map(move |note| {
         let notice =
             Notice::new(note.kind, path, note.text).subject(SubjectKind::Node, def.name.clone());
-        report.add(match note.key {
+        match note.key {
             Some(key) => notice.key(key),
             None => notice,
-        });
+        }
+    })
+}
+
+fn report_proxy_notes(report: &mut LoadReport, def: &ProxyDef, path: &str) {
+    node_notices(def, path).for_each(|notice| report.add(notice));
+}
+
+impl LoadReport {
+    pub fn provider_node(&mut self, provider: &str, index: usize, parsed: &ProxyParse) {
+        let path = format!("proxy-providers.{provider}[{index}]");
+        match parsed {
+            ProxyParse::Ok(def) => {
+                node_notices(def, &path).for_each(|notice| self.add_provider_node(notice));
+            }
+            ProxyParse::Quarantined { name, reason, .. } => {
+                self.add_provider_node(quarantine_notice(path, name, reason));
+            }
+        }
     }
 }
 

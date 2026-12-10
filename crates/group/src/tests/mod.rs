@@ -198,8 +198,14 @@ impl NodeFactory for FakeFactory {
         Ok(outbound)
     }
 
-    fn build_map(&self, map: &Map<String, Value>) -> Result<Built, String> {
-        match parse_proxy(map, &Capabilities::full()).map_err(|err| err.to_string())? {
+    fn build_map(
+        &self,
+        map: &Map<String, Value>,
+        parsed: &mut dyn FnMut(&ProxyParse),
+    ) -> Result<Built, String> {
+        let node = parse_proxy(map, &Capabilities::full()).map_err(|err| err.to_string())?;
+        parsed(&node);
+        match node {
             ProxyParse::Quarantined { name, kind, reason } => {
                 Ok(Built::Quarantined { name, kind, reason })
             }

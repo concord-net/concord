@@ -312,7 +312,10 @@ mod tests {
         let path = dir.path().join("config.yaml");
         std::fs::write(
             &path,
-            "inbound-tfo: true\ntun: {enable: true, congestion-controller: bbr3}\n",
+            "inbound-tfo: true\ntun: {enable: true, congestion-controller: bbr3}\n\
+             proxy-providers:\n  p:\n    type: inline\n    payload:\n      \
+             - {name: n, type: vmess, server: a.test, port: 1, uuid: u, cipher: auto, \
+             network: ws, ws-path: /p}\n",
         )
         .unwrap();
         let path = path.to_string_lossy().into_owned();
@@ -333,6 +336,7 @@ mod tests {
         );
         assert!(desktop.contains(&("inbound-tfo".into(), "unsupported_key")));
         assert!(desktop.contains(&("tun.congestion-controller".into(), "not_applied")));
+        assert!(desktop.contains(&("proxy-providers.p[0]".into(), "proxy_option")));
         let android = codes(
             check_config(
                 CallerScope::Standalone,

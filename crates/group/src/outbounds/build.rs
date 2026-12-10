@@ -272,7 +272,7 @@ impl Builder<'_> {
 impl Outbounds {
     /// Takes the proxy definitions out of `profile`, freeing each as its node is built.
     pub fn build(profile: &mut Profile, deps: GroupDeps) -> Result<Arc<Outbounds>, GroupError> {
-        let shared = Shared::new(&deps);
+        let shared = Shared::new(&deps, profile.platform);
         let factory = deps.factory.clone();
         let mut table: HashMap<Arc<str>, Entry> = HashMap::new();
         let mut node_order: Vec<Arc<str>> = Vec::new();

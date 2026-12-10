@@ -39,7 +39,7 @@ use crate::ops::on_parse_stack;
 use crate::resources::{GeoUpdater, GeoUrls, Identity, RuleProviders, TunnelFetcher};
 use crate::route::RouteCounters;
 use crate::trust::TrustCache;
-use crate::views::{WarningView, log_warnings, warning_views};
+use crate::views::{ConfigWarnings, log_warnings};
 
 pub(crate) struct Options {
     pub current: Arc<ArcSwap<CoreOptions>>,
@@ -271,7 +271,7 @@ pub(crate) struct Built {
     pub outbounds: Arc<Outbounds>,
     pub rule_providers: Arc<RuleProviders>,
     pub deferred_geo: Vec<GeoFile>,
-    pub warnings: Vec<WarningView>,
+    pub warnings: ConfigWarnings,
     pub mitm: concord_config::MitmDef,
     pub modules: Vec<concord_config::mitm::modules::AppliedModule>,
     pub trust: Arc<TrustStore>,
@@ -498,8 +498,8 @@ pub(crate) async fn build(
     let nodes = outbounds.env().nodes.clone();
     let mesh_spec = tailscale_spec(shared, home, &profile, staged_mesh, &dns, nodes)?;
 
-    let warnings = warning_views(&profile);
-    log_warnings(&warnings);
+    let warnings = ConfigWarnings::new(&profile, &outbounds);
+    log_warnings(&warnings.read());
     let deferred_geo = program.deferred_geo().to_vec();
 
     let runtime = Runtime::new(concord_tunnel::RuntimeParts {

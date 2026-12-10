@@ -156,6 +156,9 @@ impl Warning {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LoadReport {
     notices: Vec<Notice>,
+    /// About nodes a proxy provider holds. A running core reads these from the provider, whose
+    /// content moves on after the load.
+    provider_nodes: Vec<Notice>,
 }
 
 impl LoadReport {
@@ -183,14 +186,31 @@ impl LoadReport {
         self.notices.push(notice);
     }
 
+    pub(crate) fn add_provider_node(&mut self, notice: Notice) {
+        self.provider_nodes.push(notice);
+    }
+
     pub fn extend(&mut self, other: LoadReport) {
         self.notices.extend(other.notices);
+        self.provider_nodes.extend(other.provider_nodes);
     }
 
     pub fn read(&self, platform: Platform) -> Vec<Warning> {
+        let mut warnings = self.read_without_provider_nodes(platform);
+        warnings.extend(self.read_provider_nodes(platform));
+        warnings
+    }
+
+    pub fn read_without_provider_nodes(&self, platform: Platform) -> Vec<Warning> {
         self.notices
             .iter()
             .map(|notice| notice.read(platform))
             .collect()
+    }
+
+    pub fn read_provider_nodes(&self, platform: Platform) -> impl Iterator<Item = Warning> {
+        self.provider_nodes
+            .iter()
+            .map(move |notice| notice.read(platform))
     }
 }

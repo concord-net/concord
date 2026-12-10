@@ -1392,7 +1392,8 @@
       },
       "required": [
         "warnings"
-      ]
+      ],
+      "description": "What `core.lastWarnings` answers: the warnings of the config in force. Those about a proxy\nprovider's nodes are those of the content it holds now, so read again after its\n`resourceUpdate` says `updated`."
     },
     "Warning": {
       "type": "object",

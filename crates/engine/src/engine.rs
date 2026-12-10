@@ -171,7 +171,7 @@ pub struct Engine {
     tun_config: StdMutex<Option<(TunConfig, Option<Prefix>, bool)>>,
     dns_server: AsyncMutex<Option<DnsServer>>,
     faults: Faults,
-    warnings: ArcSwap<Vec<WarningView>>,
+    warnings: ArcSwap<ConfigWarnings>,
     runtime_settings: StdMutex<RuntimeSettings>,
     dns_update_seq: AtomicU64,
     pub(crate) mitm: Arc<MitmService>,
@@ -342,7 +342,7 @@ impl Engine {
             tun_config: StdMutex::new(None),
             dns_server: AsyncMutex::new(None),
             faults: Faults::default(),
-            warnings: ArcSwap::from_pointee(Vec::new()),
+            warnings: ArcSwap::default(),
             runtime_settings: StdMutex::default(),
             dns_update_seq: AtomicU64::new(0),
             mitm,
@@ -561,7 +561,8 @@ impl Engine {
         let host_credential = host_credential.filter(|_| rejected.is_none());
         built.applied.inbound_tls = reconcile::InboundTls::from_trust(built.trust.clone());
         if !standalone {
-            crate::views::host_owns_controller(&mut built.applied.general, &mut built.warnings);
+            let settled = &mut built.warnings.settled;
+            crate::views::host_owns_controller(&mut built.applied.general, settled);
         }
         #[cfg(test)]
         self.pause_after_setup_read().await;
@@ -578,7 +579,7 @@ impl Engine {
             .await?;
 
         let engine = Arc::clone(self);
-        let returned = built.warnings.clone();
+        let returned = built.warnings.read();
         self.hand_over(async move {
             let committed = Arc::clone(&engine)
                 .commit_prepared_setup(

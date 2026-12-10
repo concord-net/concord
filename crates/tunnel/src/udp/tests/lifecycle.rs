@@ -223,6 +223,7 @@ impl NodeFactory for StaticFactory {
     fn build_map(
         &self,
         _map: &serde_json::Map<String, serde_json::Value>,
+        _parsed: &mut dyn FnMut(&concord_config::proxy::ProxyParse),
     ) -> Result<Built, String> {
         Ok(Built::Node(self.0.clone()))
     }

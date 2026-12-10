@@ -110,6 +110,11 @@ apply's answer. A fetch cut short by a newer apply or by shutdown ends with `fai
 every `updating` has an end. There is no switch: these come hours apart, and none carries a `seq`, because a host
 reads them again rather than writes them back.
 
+`core.lastWarnings` follows the proxy providers: an apply answers with the warnings of the nodes in its inline
+payloads and fallbacks, and those of a file or HTTP provider's content appear once it has loaded, replace the ones
+before them on every change, and leave with the provider. A host reads the list again on a proxy provider's
+`updated`.
+
 A host that handled `providerLoaded` and `geoUpdate` moves to this one event: on `updated` or `unchanged` of a
 provider it reads the provider again (its `updatedAt` and subscription numbers change on every fetch, not only the
 first); a geo database's `updating` and outcome replace `geoUpdate`'s `updating` and `skipped`/`error`. The two old

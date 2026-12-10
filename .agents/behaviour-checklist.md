@@ -22,6 +22,7 @@ These are host tests. Android was exercised by hand in an embedding app on an em
 | 6 | Overlay merge, inlined anchors, light `profile.base` | partial | `concord-config::merge::merging_puts_added_rules_first_and_the_overlay_over_the_rest`, `base_leaves_the_bulk_sections_out_and_counts_them`, `the_merged_text_loads_without_the_profile`. An anchor defined in a replaced section is not tested |
 | 7 | A response over 1 MiB goes to `<home>/responses`, spelled as Dart compares it; a failed write falls back to inline; errors are never spilled | verified | Replaced by the caller's `output` file (`schema/api.json`): `concord-api::behaviour::a_large_result_goes_to_the_file_the_caller_names_and_only_inside_the_home`, `a_missing_file_is_not_found_and_not_a_bare_message`. There is no `<home>/responses` and no implicit spill |
 | 8 | `core.init` clears `<home>/responses` | verified | Gone with the spill directory: nothing is written under `<home>/responses`, so there is nothing to clear |
+| 72 | `core.lastWarnings` carries each proxy provider's node warnings as of the content it holds now: those of a file or HTTP provider appear once it has loaded, are replaced on every change and leave with the provider | verified | `concord-engine::e2e::provider_warnings` (three tests) |
 
 ## Selection and route state
 

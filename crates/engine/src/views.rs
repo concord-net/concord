@@ -1,7 +1,10 @@
+use std::sync::{Arc, Weak};
+
 use concord_common::{FindProcessMode, LogLevel, TunnelMode};
 pub use concord_config::Warning as WarningView;
 use concord_config::tun::TunConfig;
 use concord_config::{Level, Platform, Profile};
+use concord_group::Outbounds;
 use concord_tun::{Congestion, TunDevice};
 use serde::Serialize;
 
@@ -145,9 +148,41 @@ pub struct SubscriptionInfo {
     pub expire: i64,
 }
 
-/// Everything an apply of `profile` warns about; `concord -t` reports the same list.
+/// A config's warnings: those its load settled, then those of the nodes its proxy providers hold
+/// at the time of reading.
+#[derive(Default)]
+pub(crate) struct ConfigWarnings {
+    pub settled: Vec<WarningView>,
+    outbounds: Weak<Outbounds>,
+}
+
+impl ConfigWarnings {
+    pub fn new(profile: &Profile, outbounds: &Arc<Outbounds>) -> Self {
+        ConfigWarnings {
+            settled: settled_warnings(profile),
+            outbounds: Arc::downgrade(outbounds),
+        }
+    }
+
+    pub fn read(&self) -> Vec<WarningView> {
+        let mut warnings = self.settled.clone();
+        if let Some(outbounds) = self.outbounds.upgrade() {
+            warnings.extend(outbounds.provider_warnings());
+        }
+        warnings
+    }
+}
+
+/// Everything `concord -t` reports about `profile`: what an apply of it warns about before any
+/// provider has read its source.
 pub(crate) fn warning_views(profile: &Profile) -> Vec<WarningView> {
-    let mut warnings = profile.warnings();
+    let mut warnings = settled_warnings(profile);
+    warnings.extend(profile.report.read_provider_nodes(profile.platform));
+    warnings
+}
+
+fn settled_warnings(profile: &Profile) -> Vec<WarningView> {
+    let mut warnings = profile.report.read_without_provider_nodes(profile.platform);
     let android = profile.platform == Platform::Android;
     warnings.extend(tun_congestion_note(&profile.tun, android));
     warnings.extend(tun_offload_note(&profile.tun, TunDevice::OFFLOADS));

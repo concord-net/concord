@@ -58,6 +58,9 @@ mod find_process;
 #[path = "e2e/mesh.rs"]
 mod mesh;
 
+#[path = "e2e/provider_warnings.rs"]
+mod provider_warnings;
+
 const PATIENCE: Duration = Duration::from_secs(10);
 
 #[derive(Default)]

@@ -109,6 +109,7 @@ crate's directory, its `[patch.crates-io]` entry and its lines in `UPSTREAM.sha2
 | tokio | Fire traditional wheel timers at their nanosecond deadline instead of rounding up to the next millisecond | None | Propose to tokio-rs/tokio |
 | tokio | Use `mio`'s overlapped `ConnectEx` for Windows TCP connects | None | Propose to tokio-rs/tokio alongside the `mio` `ConnectEx` hook, citing Go 1.27.3 `net/fd_windows.go:122-185` |
 | tun-rs | `AsyncDevice::into_sync` keeps the owned device | None | PR to tun-rs |
+| tun-rs | `AsyncDevice::poll_read_with` on macOS runs a caller's read under the device's readiness | None | PR to tun-rs |
 
 ### Need and proof
 
@@ -205,6 +206,7 @@ and a row that holds several fixes says which fix each revert or mutation took a
 | tokio | Fire traditional wheel timers at their nanosecond deadline instead of rounding up to the next millisecond | `deadline_to_tick` added 999,999 ns and the driver parked for whole milliseconds, so every sleep overshot by up to 1 ms | Timers, timeouts and pacing waits end at their deadline instead of up to 1 ms late. Measured only as benchmark `tcp-rr` p50 against Go (Linux and macOS VMs, XHTTP packet-up), jointly with the mio rows | Wheel slots stay 1 ms wide, upstream's granularity (C) | Reverted: `crates/platform/tests/timer_deadline.rs::a_tokio_sleep_reaches_its_nanosecond_deadline_without_millisecond_rounding`, `vendor/tokio/src/runtime/time/tests/mod.rs::a_deadline_inside_a_millisecond_fires_at_its_nanosecond`; the vendor/tokio test calls the changed wheel API and so does not compile reverted |
 | tokio | Use `mio`'s overlapped `ConnectEx` for Windows TCP connects | As the mio `ConnectEx` row: tokio's connect is the call site | As the mio `ConnectEx` row | none | Covered: `crates/platform/tests/windows_connect_ex.rs::connect_success_updates_context_and_leaves_the_port`, `crates/platform/tests/windows_connect_ex.rs::dropping_a_pending_connect_closes_its_socket_at_once`, Windows only. This row, tokio's call site, was not reverted: no Windows VM job for it ran in this batch. VMIO's m28 (clvmio-win-tests-20) changed the layer below, the drop of mio's ConnectEx, to leak the socket, and turned the second test red; that shows tokio's connect reaches mio's ConnectEx and that the test sees a leaked socket, not what tokio does with this row reverted. No mutation targeted the first test |
 | tun-rs | `AsyncDevice::into_sync` keeps the owned device | Handing a TUN device to Concord's queue reactor by adopting its raw fd reset VNET and offload state and dropped queued packets | Linux and Android TUN queue owner, which the TUN throughput gain needs; not measured alone | none | none: a type-level accessor; `crates/tun/src/device/queued.rs` does not compile on Linux or Android without it, and no test opens a real TUN device |
+| tun-rs | `AsyncDevice::poll_read_with` on macOS runs a caller's read under the device's readiness | The macOS utun batch read ran without asking whether the device was readable, so each driver pass called `recvmsg_x` on an empty queue and then `readv` only to clear the readiness: 8.25 empty reads per TUN `tcp-rr` transaction | Less CPU on macOS TUN: a diagnostic build of this change on `abad2278f` took 22% off the CPU per `tcp-rr` transaction (macOS VM, five paired rounds) | none | API: `crates/tun/src/device/apple.rs::an_unreadable_utun_is_not_read`, `crates/tun/src/device/apple.rs::a_packet_after_a_drained_utun_wakes_the_reader` |
 
 ## boring 5.4.0
 
@@ -941,6 +943,7 @@ The package archive checksum is `280a6cc03289f9254d9268eadd5712c476dbd7a47ef51aa
 - `Cargo.lock`: registry lockfile omitted; the workspace uses its root lockfile.
 
 - `src/async_device/unix/mod.rs`: `AsyncDevice::into_sync` returns the existing owned device after reactor deregistration, preserving its FD, queued packets and VNET/offload state. TUN queue owners use it with `AsyncDevice::new` to register on their runtime; raw-fd adoption rejects VNET descriptors. It is compiled only on Linux and Android, where `crates/tun` has queue owners; macOS exports its own `AsyncDevice` wrapper instead.
+- `src/async_device/macos/mod.rs`, `src/async_device/unix/tokio.rs`: `AsyncDevice::poll_read_with` on macOS calls a caller's read only while the device is readable and clears the readiness on its `WouldBlock`, so `crates/tun` can batch utun reads with `recvmsg_x` without a read of its own to keep Tokio's readiness right. It forwards to the Unix wrapper's method, made visible to the crate; the `Select` model, which keeps no readiness, reads and then waits as its `poll_recv` does.
 
 
 ## h3 0.0.8

@@ -2,6 +2,8 @@ use std::io::{self, IoSliceMut};
 use std::os::fd::RawFd;
 use std::ptr;
 
+use crate::msg_x::{EMPTY_HEADER, recvmsg_x, sendmsg_x};
+
 const PREFIX: usize = 4;
 pub const UTUN_BATCH: usize = 64;
 /// `sendmsg_x` builds every packet of a batch before sending any, and a packet above 4096
@@ -9,49 +11,10 @@ pub const UTUN_BATCH: usize = 64;
 /// them fails with ENOBUFS, so only frames up to this size are batched.
 pub const UTUN_BATCH_FRAME: usize = 4096 - PREFIX;
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct MsgHdrX {
-    msg_name: *mut libc::c_void,
-    msg_namelen: libc::socklen_t,
-    msg_iov: *mut libc::iovec,
-    msg_iovlen: libc::c_int,
-    msg_control: *mut libc::c_void,
-    msg_controllen: libc::socklen_t,
-    msg_flags: libc::c_int,
-    msg_datalen: usize,
-}
-
-const EMPTY_HEADER: MsgHdrX = MsgHdrX {
-    msg_name: ptr::null_mut(),
-    msg_namelen: 0,
-    msg_iov: ptr::null_mut(),
-    msg_iovlen: 0,
-    msg_control: ptr::null_mut(),
-    msg_controllen: 0,
-    msg_flags: 0,
-    msg_datalen: 0,
-};
-
 const EMPTY_IOVEC: libc::iovec = libc::iovec {
     iov_base: ptr::null_mut(),
     iov_len: 0,
 };
-
-unsafe extern "C" {
-    fn recvmsg_x(
-        s: libc::c_int,
-        msgp: *const MsgHdrX,
-        cnt: libc::c_uint,
-        flags: libc::c_int,
-    ) -> isize;
-    fn sendmsg_x(
-        s: libc::c_int,
-        msgp: *const MsgHdrX,
-        cnt: libc::c_uint,
-        flags: libc::c_int,
-    ) -> isize;
-}
 
 const SYSPROTO_CONTROL: libc::c_int = 2;
 const UTUN_OPT_MAX_PENDING_PACKETS: libc::c_int = 16;
@@ -115,7 +78,11 @@ fn setsockopt_int(
     }
 }
 
-fn getsockopt_int(fd: RawFd, level: libc::c_int, name: libc::c_int) -> io::Result<libc::c_int> {
+pub(crate) fn getsockopt_int(
+    fd: RawFd,
+    level: libc::c_int,
+    name: libc::c_int,
+) -> io::Result<libc::c_int> {
     let mut value: libc::c_int = 0;
     let mut len = size_of::<libc::c_int>() as libc::socklen_t;
     // SAFETY: `value` and `len` outlive the call and `len` is its size.
@@ -159,7 +126,7 @@ pub fn utun_recv_batch(
     }
     let received = loop {
         // SAFETY: the first `count` headers point at iovecs over buffers borrowed for this call.
-        let n = unsafe { recvmsg_x(fd, headers.as_ptr(), count as libc::c_uint, 0) };
+        let n = unsafe { recvmsg_x(fd, headers.as_mut_ptr(), count as libc::c_uint, 0) };
         if n >= 0 {
             break n.unsigned_abs();
         }

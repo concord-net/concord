@@ -547,7 +547,10 @@ Concord already takes these from the references; keep them unless the reference 
   datagrams once and counts what a full socket refuses as sent (`stack_go_splice.go::flushPacketUploads`). A DIRECT
   session whose replies the driver adopted does the same on its queue's poller: the socket is watched for reads only,
   a send goes straight to the descriptor, and what a full socket does not take is dropped and counted. A session
-  nobody adopted, and every device without a queue poller, stays on Tokio's reactor.
+  nobody adopted, and every device without a queue poller, stays on Tokio's reactor. The macOS utun driver has no
+  poller but adopts DIRECT sessions too, taking their replies with `recvmsg_x` as sing-tun `95b95fdbf4fc` does
+  (`stack_go_socket_darwin.go:93-121`), while sing-tun also registers the socket in its engine's kqueue
+  (`stack_go_poller_darwin.go:113-136`).
 
 - [language-neutral] **Relay copy buffers** use a pooled 32 KiB fallback, MTU sizing and writer front/rear headroom,
   with the owner returned after the write. mihomo `common/pool/buffer_standard.go` and sing

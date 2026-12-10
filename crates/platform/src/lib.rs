@@ -14,6 +14,8 @@ mod identity;
 mod limits;
 mod mem;
 pub mod mmap;
+#[cfg(target_os = "macos")]
+mod msg_x;
 mod native;
 mod netinfo;
 #[cfg(not(any(target_os = "linux", target_os = "android")))]

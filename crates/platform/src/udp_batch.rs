@@ -101,11 +101,44 @@ fn plan<const PARTS: usize>(
     messages
 }
 
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+fn source(name: &libc::sockaddr_storage) -> Option<SocketAddr> {
+    use std::net::{Ipv4Addr, Ipv6Addr, SocketAddrV6};
+
+    match i32::from(name.ss_family) {
+        libc::AF_INET => {
+            // SAFETY: the kernel wrote a `sockaddr_in` for this family, and the storage
+            // is large and aligned enough for it.
+            let sin = unsafe { &*std::ptr::from_ref(name).cast::<libc::sockaddr_in>() };
+            Some(SocketAddr::from((
+                Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr)),
+                u16::from_be(sin.sin_port),
+            )))
+        }
+        libc::AF_INET6 => {
+            // SAFETY: as above, for `sockaddr_in6`.
+            let sin6 = unsafe { &*std::ptr::from_ref(name).cast::<libc::sockaddr_in6>() };
+            Some(SocketAddr::V6(SocketAddrV6::new(
+                Ipv6Addr::from(sin6.sin6_addr.s6_addr),
+                u16::from_be(sin6.sin6_port),
+                u32::from_be(sin6.sin6_flowinfo),
+                sin6.sin6_scope_id,
+            )))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod darwin;
+#[cfg(target_os = "macos")]
+use darwin as sys;
+
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod sys {
     use std::io;
     use std::mem::zeroed;
-    use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
+    use std::net::SocketAddr;
     use std::os::fd::{AsRawFd, RawFd};
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -114,7 +147,7 @@ mod sys {
     use tokio::io::Interest;
     use tokio::net::UdpSocket;
 
-    use super::{UDP_BATCH, Wire, plan};
+    use super::{UDP_BATCH, Wire, plan, source};
 
     /// Whether a socket may coalesce. A kernel that refuses `UDP_SEGMENT` is not asked
     /// again for that socket, as sing-tun does.
@@ -240,31 +273,6 @@ mod sys {
             Ok(0) => Err(io::Error::from(io::ErrorKind::WouldBlock)),
             Ok(received) => Ok(received),
             Err(_) => Err(io::Error::last_os_error()),
-        }
-    }
-
-    fn source(name: &libc::sockaddr_storage) -> Option<SocketAddr> {
-        match i32::from(name.ss_family) {
-            libc::AF_INET => {
-                // SAFETY: the kernel wrote a `sockaddr_in` for this family, and the storage
-                // is large and aligned enough for it.
-                let sin = unsafe { &*std::ptr::from_ref(name).cast::<libc::sockaddr_in>() };
-                Some(SocketAddr::from((
-                    Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr)),
-                    u16::from_be(sin.sin_port),
-                )))
-            }
-            libc::AF_INET6 => {
-                // SAFETY: as above, for `sockaddr_in6`.
-                let sin6 = unsafe { &*std::ptr::from_ref(name).cast::<libc::sockaddr_in6>() };
-                Some(SocketAddr::V6(SocketAddrV6::new(
-                    Ipv6Addr::from(sin6.sin6_addr.s6_addr),
-                    u16::from_be(sin6.sin6_port),
-                    u32::from_be(sin6.sin6_flowinfo),
-                    sin6.sin6_scope_id,
-                )))
-            }
-            _ => None,
         }
     }
 
@@ -793,9 +801,9 @@ mod sys {
 }
 
 /// One socket's batched datagram I/O. Linux and Android send with `sendmmsg`, coalescing
-/// runs to one destination with `UDP_SEGMENT`, and receive with `recvmmsg`; other platforms
-/// have neither call, so [`SENDS`](Self::SENDS) and [`RECEIVES`](Self::RECEIVES) are false
-/// there and every call returns `Unsupported`.
+/// runs to one destination with `UDP_SEGMENT`, and receive with `recvmmsg`; macOS only
+/// receives, with `recvmsg_x`. Where [`SENDS`](Self::SENDS) or
+/// [`RECEIVES`](Self::RECEIVES) is false, the calls it stands for return `Unsupported`.
 #[derive(Debug, Default)]
 pub struct UdpBatch {
     #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -806,7 +814,14 @@ impl UdpBatch {
     /// Whether [`send`](Self::send) costs one call for several datagrams.
     pub const SENDS: bool = cfg!(any(target_os = "linux", target_os = "android"));
     /// Whether [`recv`](Self::recv) takes several datagrams in one call.
-    pub const RECEIVES: bool = cfg!(any(target_os = "linux", target_os = "android"));
+    pub const RECEIVES: bool = cfg!(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos"
+    ));
+    /// Whether WireGuard and OpenVPN read their own carrier socket with [`recv`](Self::recv);
+    /// narrower than [`RECEIVES`](Self::RECEIVES) because neither was measured on macOS.
+    pub const CARRIER_RECEIVES: bool = cfg!(any(target_os = "linux", target_os = "android"));
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -841,7 +856,10 @@ impl UdpBatch {
         let fd = std::os::fd::AsRawFd::as_raw_fd(socket);
         sys::send_udp_batch_fd(fd, batch, &self.gso)
     }
+}
 
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+impl UdpBatch {
     /// Receives as many datagrams as `batch` asks for that are already queued, replacing
     /// what it held. `WouldBlock` clears the socket's read readiness, so the caller polls it
     /// again.
@@ -892,7 +910,10 @@ impl UdpBatch {
     ) -> std::io::Result<usize> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
+}
 
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+impl UdpBatch {
     pub fn recv(
         _socket: &tokio::net::UdpSocket,
         _batch: &mut concord_common::RecvBatch,

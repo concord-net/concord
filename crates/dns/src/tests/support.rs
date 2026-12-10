@@ -331,14 +331,11 @@ impl UpstreamDialer for NoDialerImpl {
         false
     }
 
-    fn needs_address(&self, _via: &str, _target: &concord_common::Address) -> bool {
-        false
-    }
-
     async fn connect(
         &self,
         _via: &str,
         _target: &concord_common::Address,
+        _lookup: &dyn crate::UpstreamLookup,
     ) -> std::io::Result<concord_common::BoxStream> {
         Err(std::io::Error::other("no tunnel in tests"))
     }
@@ -371,14 +368,11 @@ impl UpstreamDialer for NodeDialer {
         via == "node"
     }
 
-    fn needs_address(&self, _via: &str, _target: &concord_common::Address) -> bool {
-        false
-    }
-
     async fn connect(
         &self,
         _via: &str,
         _target: &concord_common::Address,
+        _lookup: &dyn crate::UpstreamLookup,
     ) -> std::io::Result<concord_common::BoxStream> {
         if let Some(host) = self.own_server {
             let resolver = self.resolver.get().and_then(Weak::upgrade).unwrap();
@@ -452,16 +446,18 @@ impl UpstreamDialer for UdpDialer {
         self.names.contains(&via)
     }
 
-    fn needs_address(&self, via: &str, _target: &concord_common::Address) -> bool {
-        via == "DIRECT"
-    }
-
+    /// DIRECT asks for an address, as the tunnel does of an L3 outbound.
     async fn connect(
         &self,
         via: &str,
         target: &concord_common::Address,
+        lookup: &dyn crate::UpstreamLookup,
     ) -> std::io::Result<concord_common::BoxStream> {
-        lock(&self.connects).push((via.to_string(), target.clone()));
+        let target = match via {
+            "DIRECT" => lookup.lookup(target).await?,
+            _ => target.clone(),
+        };
+        lock(&self.connects).push((via.to_string(), target));
         Err(std::io::Error::other(format!("no tcp through {via}")))
     }
 

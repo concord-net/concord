@@ -81,9 +81,8 @@ impl Via {
     }
 }
 
-/// The address a flow is dialed at: what the joined network took it for, else the address a
-/// DNS upstream's connection was given for an L3 leaf, which the DNS mapping may since have
-/// named, else a hosts entry picked again as mihomo's `handleTCPConn` does, else its name.
+/// The address a flow is dialed at: what the joined network took it for, else a hosts entry
+/// picked again as mihomo's `handleTCPConn` does, else its name.
 pub(crate) fn stream_target(
     runtime: &Runtime,
     flow: &mut FlowState,
@@ -91,12 +90,6 @@ pub(crate) fn stream_target(
 ) -> Address {
     if let Some(claimed) = decision.claimed_target(flow) {
         return claimed;
-    }
-    if flow.dns_upstream
-        && decision.leaf.info().kind.is_l3()
-        && matches!(flow.meta.dst, Address::Socket(_))
-    {
-        return flow.meta.dst.clone();
     }
     if let Some(host) = &flow.host
         && let Some(ip) = hosts_address(runtime, host)

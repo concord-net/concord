@@ -10,13 +10,13 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use async_trait::async_trait;
 use concord_common::packet::PacketSession;
 use concord_common::sync::lock;
-use concord_common::{Address, BoxStream, InboundKind, Network, io_error};
-use concord_dns::{RESPECT_RULES, UpstreamDialer, UpstreamTunnel};
-use concord_group::Resolved;
+use concord_common::{Address, BoxStream, InboundKind, io_error};
+use concord_dns::{RESPECT_RULES, UpstreamDialer, UpstreamLookup, UpstreamTunnel};
 
-use crate::flow::MeshUse;
+use crate::flow::{FlowState, MeshUse};
+use crate::route::Decision;
 use crate::runtime::{Inner, LiveOptions, Runtime};
-use crate::target::hosts_address;
+use crate::target::{hosts_address, stream_target};
 use crate::tcp;
 
 /// The runtime a config's dialers dial in. While the config is being built it has none,
@@ -125,6 +125,7 @@ impl Dialing {
         &'a self,
         via: &'a str,
         target: &'a Address,
+        lookup: Option<&'a dyn UpstreamLookup>,
     ) -> io::Result<(&'a Held, tcp::Own<'a>)> {
         let held = self
             .held
@@ -135,7 +136,7 @@ impl Dialing {
             proxy: (via != RESPECT_RULES).then_some(via),
             mesh_use: self.mesh_use,
             live: held.live,
-            dns_upstream: true,
+            lookup,
         };
         Ok((held, own))
     }
@@ -149,36 +150,56 @@ impl UpstreamDialer for Dialing {
             .is_some_and(|held| held.runtime.outbounds.node(via).is_some())
     }
 
-    fn needs_address(&self, via: &str, target: &Address) -> bool {
-        // The rules would look a name up with this resolver, and so might the outbound they pick.
-        if via == RESPECT_RULES {
-            return true;
-        }
-        let Ok((held, own)) = self.own(via, target) else {
-            return false;
+    async fn connect(
+        &self,
+        via: &str,
+        target: &Address,
+        lookup: &dyn UpstreamLookup,
+    ) -> io::Result<BoxStream> {
+        // The rules would look a name up with this resolver, so they are given its address.
+        let ruled;
+        let target = if via == RESPECT_RULES {
+            ruled = lookup.lookup(target).await?;
+            &ruled
+        } else {
+            target
         };
-        let Ok(flow) = own.flow(Network::Tcp, &held.runtime) else {
-            return false;
-        };
-        let host = flow.host.as_deref();
-        // The dial takes a hosts entry's address by itself.
-        if host.is_some_and(|host| hosts_address(&held.runtime, host).is_some()) {
-            return false;
-        }
-        matches!(
-            held.runtime.outbounds.preview(via, &flow.meta, host),
-            Resolved::Route { leaf, .. } if leaf.info().kind.is_l3()
-        )
-    }
-
-    async fn connect(&self, via: &str, target: &Address) -> io::Result<BoxStream> {
-        let (held, own) = self.own(via, target)?;
+        let (held, own) = self.own(via, target, Some(lookup))?;
         let dialed = tcp::dial_inner(&held.inner, &held.runtime, own).await;
         dialed.map(|(stream, _)| stream)
     }
 
     async fn bind_udp(&self, via: &str, target: &Address) -> io::Result<Arc<dyn PacketSession>> {
-        let (held, own) = self.own(via, target)?;
+        let (held, own) = self.own(via, target, None)?;
         tcp::associate_inner(&held.inner, &held.runtime, own).await
     }
+}
+
+/// Whether a DNS upstream's connection has to be routed again as an address: an L3 outbound
+/// given a name would look it up with this resolver.
+pub(crate) fn wants_address(runtime: &Runtime, flow: &FlowState, decision: &Decision) -> bool {
+    let hosted = || {
+        let host = flow.host.as_deref();
+        host.and_then(|host| hosts_address(runtime, host)).is_some()
+    };
+    decision.leaf.info().kind.is_l3()
+        && matches!(flow.meta.dst, Address::Domain(..))
+        && decision.claimed_target(flow).is_none()
+        && !hosted()
+}
+
+/// As [stream_target], but an L3 outbound keeps the address a DNS upstream's connection was
+/// given even when the DNS mapping has since named it.
+pub(crate) fn upstream_target(
+    runtime: &Runtime,
+    flow: &mut FlowState,
+    decision: &Decision,
+) -> Address {
+    if decision.leaf.info().kind.is_l3()
+        && matches!(flow.meta.dst, Address::Socket(_))
+        && decision.claimed_target(flow).is_none()
+    {
+        return flow.meta.dst.clone();
+    }
+    stream_target(runtime, flow, decision)
 }

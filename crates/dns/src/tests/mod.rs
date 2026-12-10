@@ -341,14 +341,11 @@ impl crate::UpstreamDialer for Rejecting {
         true
     }
 
-    fn needs_address(&self, _via: &str, _target: &Address) -> bool {
-        false
-    }
-
     async fn connect(
         &self,
         _via: &str,
         _target: &Address,
+        _lookup: &dyn crate::UpstreamLookup,
     ) -> std::io::Result<concord_common::BoxStream> {
         Err(concord_common::CoreError::Rejected("REJECT".into()).into())
     }

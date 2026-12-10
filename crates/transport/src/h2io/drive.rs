@@ -1,32 +1,31 @@
 use std::io;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
 use bytes::Bytes;
-use concord_common::sync::lock;
 use concord_common::{BoxRead, BoxStream, Tasks};
 use h2::client::{SendRequest, SplitConnection};
 use tokio::io::{AsyncRead, ReadBuf};
 use tokio::time::Instant;
 
-use super::{StreamGuard, h2_io_error, handshake_split};
+use super::{h2_io_error, handshake_split};
 
 const PING_TIMEOUT: Duration = Duration::from_secs(15);
 const AT_RISK: Duration = Duration::from_secs(10);
 const HUNG: Duration = Duration::from_secs(10);
 
-/// A client connection's liveness: when it last read, whether it is closing or has ended, and the
-/// reset streams still counted until a PING is answered.
+/// A client connection's liveness: when it last read, whether it is closing or has ended, and
+/// whether a stream reset on it still awaits a PING's answer.
 pub struct Activity {
     base: Instant,
     last_ms: AtomicU64,
     ended: AtomicBool,
     closing: AtomicBool,
     signal: tokio::sync::Notify,
-    unanswered: Mutex<Vec<Arc<StreamGuard>>>,
+    reset_unanswered: AtomicBool,
     reset: tokio::sync::Notify,
 }
 
@@ -38,17 +37,21 @@ impl Activity {
             ended: AtomicBool::new(false),
             closing: AtomicBool::new(false),
             signal: tokio::sync::Notify::new(),
-            unanswered: Mutex::new(Vec::new()),
+            reset_unanswered: AtomicBool::new(false),
             reset: tokio::sync::Notify::new(),
         })
     }
 
-    /// Keeps a reset stream counted until the peer answers a PING sent for it, as x/net/http2's
-    /// `pendingResets` does (`transport.go:1670-1699`); the idle check alone gives up on a peer.
-    /// Needs a connection with a ping interval.
-    pub(crate) fn hold_until_pong(&self, slot: Arc<StreamGuard>) {
-        lock(&self.unanswered).push(slot);
+    /// Sends a PING for a reset stream, as x/net/http2 does for its `pendingResets`
+    /// (`transport.go:1670-1699`); the idle check alone gives up on a peer. Needs a connection
+    /// with a ping interval.
+    pub(crate) fn ping_for_reset(&self) {
+        self.reset_unanswered.store(true, Ordering::Relaxed);
         self.reset.notify_one();
+    }
+
+    pub(crate) fn reset_unanswered(&self) -> bool {
+        self.reset_unanswered.load(Ordering::Relaxed)
     }
 
     pub fn ended(&self) -> bool {
@@ -256,11 +259,11 @@ async fn drive(
                     return;
                 }
                 (in_flight, lost_at) = (false, None);
-                lock(&activity.unanswered).clear();
+                activity.reset_unanswered.store(false, Ordering::Relaxed);
                 continue;
             }
             () = activity.reset.notified() => {
-                if in_flight || lock(&activity.unanswered).is_empty() {
+                if in_flight || !activity.reset_unanswered() {
                     continue;
                 }
             }

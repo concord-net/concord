@@ -85,7 +85,7 @@ impl MuxSession for H2MuxSession {
     fn open_reserved(&self, guard: Option<StreamGuard>) -> BoxFuture<'_, io::Result<BoxStream>> {
         Box::pin(async move {
             let deadline = Instant::now() + self.open_timeout;
-            let slot = Arc::new(guard.unwrap_or_else(|| reserve_stream(&self.streams)));
+            let guard = guard.unwrap_or_else(|| reserve_stream(&self.streams));
             let sender = lock(&self.sender)
                 .clone_sender()
                 .ok_or_else(|| io::Error::from(io::ErrorKind::BrokenPipe))?;
@@ -102,16 +102,12 @@ impl MuxSession for H2MuxSession {
                 .ok_or_else(|| open_timed_out("stream"))?
                 .map_err(h2_io_error)?;
             let (response, send) = sender.send_request(request, false).map_err(h2_io_error)?;
-            let (activity, counted) = (self.activity.clone(), Arc::downgrade(&slot));
-            let unanswered = move || {
-                if let Some(slot) = counted.upgrade() {
-                    activity.hold_until_pong(slot);
-                }
-            };
+            let activity = self.activity.clone();
+            let unanswered = move || activity.ping_for_reset();
             let (body, owner) =
                 H2Body::opening(send, response, deadline, Box::new(only_ok), unanswered);
             drop(self.tasks.spawn(owner));
-            Ok(Box::new(body.holding(slot)) as BoxStream)
+            Ok(Box::new(body.holding(guard)) as BoxStream)
         })
     }
 
@@ -129,6 +125,10 @@ impl MuxSession for H2MuxSession {
 
     fn close(&self) {
         self.activity.close();
+    }
+
+    fn reset_unanswered(&self) -> bool {
+        self.activity.reset_unanswered()
     }
 
     fn can_take_new_request(&self) -> bool {

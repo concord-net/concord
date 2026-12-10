@@ -461,7 +461,7 @@ async fn h2mux_evicts_a_session_whose_h2_streams_lock_is_poisoned() {
 }
 
 #[tokio::test]
-async fn reset_evicts_synchronously_rejects_stale_inflight_dial_and_keeps_post_reset_session() {
+async fn reset_evicts_synchronously_cancels_the_dial_in_flight_and_keeps_the_post_reset_session() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
@@ -540,7 +540,7 @@ async fn reset_evicts_synchronously_rejects_stale_inflight_dial_and_keeps_post_r
     assert_eq!(&reply, b"ping");
     assert_eq!(lock(&client.pool).sessions.len(), 1);
 
-    // Second connect forces a new dial and pauses holding dial_gate.
+    // Second connect forces a new dial and pauses in it.
     let c2 = client.clone();
     let t2 = target.clone();
     let second_task = tokio::spawn(async move { c2.connect_tcp(&t2, &Default::default()).await });
@@ -549,7 +549,7 @@ async fn reset_evicts_synchronously_rejects_stale_inflight_dial_and_keeps_post_r
         .expect("second dial entered")
         .unwrap();
 
-    // Synchronous reset must NOT block on dial_gate and must evict session #0 immediately.
+    // Synchronous reset must not block on that dial and must evict session #0 immediately.
     client.reset();
     assert_eq!(lock(&client.pool).sessions.len(), 0);
     let mut probe = [0u8; 1];
@@ -562,23 +562,23 @@ async fn reset_evicts_synchronously_rejects_stale_inflight_dial_and_keeps_post_r
     );
     assert!(lock(&client.pool).sessions.is_empty());
 
-    // Release the pre-reset dial: stale session #1 is closed and retried with post-reset session #2.
-    let _ = release_tx.send(());
+    // The pre-reset dial is cancelled where it stands, and its caller dials session #2.
     let mut second = tokio::time::timeout(Duration::from_secs(5), second_task)
         .await
         .expect("second connect completed")
         .unwrap()
         .unwrap();
+    assert!(release_tx.is_closed(), "the pre-reset dial is still alive");
     assert_eq!(connections.load(Ordering::SeqCst), 3);
     assert_eq!(lock(&client.pool).sessions.len(), 1);
     tokio::time::timeout(Duration::from_secs(2), async {
-        while closed_peers.load(Ordering::SeqCst) < 2 {
+        while closed_peers.load(Ordering::SeqCst) < 1 {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await
-    .expect("both pre-reset session #0 and stale in-flight session #1 must close");
-    assert_eq!(closed_peers.load(Ordering::SeqCst), 2);
+    .expect("pre-reset session #0 must close");
+    assert_eq!(closed_peers.load(Ordering::SeqCst), 1);
     second.write_all(b"post").await.unwrap();
     second.read_exact(&mut reply).await.unwrap();
     assert_eq!(&reply, b"post");
@@ -597,7 +597,7 @@ async fn reset_evicts_synchronously_rejects_stale_inflight_dial_and_keeps_post_r
 }
 
 #[tokio::test]
-async fn reusable_session_offer_does_not_wait_on_the_dial_gate() {
+async fn reusable_session_offer_does_not_wait_on_a_dial() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
@@ -680,8 +680,8 @@ async fn reusable_session_offer_does_not_wait_on_the_dial_gate() {
     }
     assert_eq!(connections.load(Ordering::SeqCst), 1);
 
-    // While a second stream holds `dial_gate` dialing session #1, dropping the active stream on
-    // session #0 allows a reusable open to succeed immediately without waiting on `dial_gate`.
+    // While a second stream is dialing session #1, dropping the active stream on session #0
+    // lets an open reuse it without waiting for that dial.
     let held = client
         .connect_tcp(&target, &Default::default())
         .await
@@ -693,7 +693,7 @@ async fn reusable_session_offer_does_not_wait_on_the_dial_gate() {
     });
     tokio::time::timeout(Duration::from_secs(5), dial2_entered_rx)
         .await
-        .expect("second dial acquired dial_gate and paused")
+        .expect("second dial entered and paused")
         .unwrap();
     drop(held);
     let fast_reuse = tokio::time::timeout(
@@ -701,7 +701,7 @@ async fn reusable_session_offer_does_not_wait_on_the_dial_gate() {
         client.connect_tcp(&target, &Default::default()),
     )
     .await
-    .expect("reusable open bypassed in-flight dial_gate")
+    .expect("reusable open bypassed the dial in flight")
     .unwrap();
     drop(fast_reuse);
     let _ = dial2_release_tx.send(());
@@ -845,8 +845,6 @@ impl super::MuxSession for Admitting {
 async fn brutal_passes_over_a_session_that_takes_no_more_streams() {
     use std::sync::Arc;
 
-    use super::PoolPick;
-
     let dial: MuxDialFn = Arc::new(|_| Box::pin(async { Err(io::Error::other("unused")) }));
     let options = SingMuxOptions {
         brutal: Some(super::Brutal {
@@ -862,13 +860,12 @@ async fn brutal_passes_over_a_session_that_takes_no_more_streams() {
     );
     let draining: Arc<dyn super::MuxSession> = Arc::new(Admitting(false));
     lock(&client.pool).sessions.push(draining.clone());
-    assert!(matches!(client.try_pick_reusable(), PoolPick::NeedDial(_)));
+    let scope = Default::default();
+    assert!(client.offer(&scope).await.is_err(), "no dial was made");
     let open: Arc<dyn super::MuxSession> = Arc::new(Admitting(true));
     lock(&client.pool).sessions.push(open.clone());
-    match client.try_pick_reusable() {
-        PoolPick::Reuse(picked, _) => assert!(Arc::ptr_eq(&picked, &open)),
-        PoolPick::NeedDial(_) => panic!("dialed past a session that takes streams"),
-    }
+    let (picked, _) = client.offer(&scope).await.ok().unwrap();
+    assert!(Arc::ptr_eq(&picked, &open));
 }
 
 #[tokio::test]
@@ -999,11 +996,55 @@ impl super::MuxSession for AdmitsLater {
     }
 }
 
+struct Unanswered;
+
+impl super::MuxSession for Unanswered {
+    fn open(&self) -> futures_util::future::BoxFuture<'_, io::Result<BoxStream>> {
+        Box::pin(async { Err(io::Error::other("stub session")) })
+    }
+
+    fn streams(&self) -> usize {
+        0
+    }
+
+    fn is_closed(&self) -> bool {
+        false
+    }
+
+    fn close(&self) {}
+
+    fn reset_unanswered(&self) -> bool {
+        true
+    }
+}
+
+#[tokio::test]
+async fn only_brutal_picks_a_session_whose_reset_is_unanswered() {
+    use std::sync::Arc;
+
+    for brutal in [true, false] {
+        let dial: MuxDialFn = Arc::new(|_| Box::pin(async { Err(io::Error::other("unused")) }));
+        let options = SingMuxOptions {
+            brutal: brutal.then_some(super::Brutal {
+                send_bps: 1,
+                receive_bps: 1,
+            }),
+            ..SingMuxOptions::default()
+        };
+        let client = SingMuxClient::new(
+            options,
+            dial,
+            concord_common::Tasks::current(Default::default(), Default::default()),
+        );
+        lock(&client.pool).sessions.push(Arc::new(Unanswered));
+        let picked = client.offer(&Default::default()).await.is_ok();
+        assert_eq!(picked, brutal);
+    }
+}
+
 #[tokio::test]
 async fn brutal_asks_each_session_once_per_pick() {
     use std::sync::Arc;
-
-    use super::PoolPick;
 
     let dial: MuxDialFn = Arc::new(|_| Box::pin(async { Err(io::Error::other("unused")) }));
     let options = SingMuxOptions {
@@ -1021,7 +1062,8 @@ async fn brutal_asks_each_session_once_per_pick() {
     let session: Arc<dyn super::MuxSession> =
         Arc::new(AdmitsLater(std::sync::atomic::AtomicBool::new(false)));
     lock(&client.pool).sessions.push(session);
-    assert!(matches!(client.try_pick_reusable(), PoolPick::NeedDial(_)));
+    let scope = Default::default();
+    assert!(client.offer(&scope).await.is_err(), "no dial was made");
 }
 
 /// Once the stream request is out, an owned write moves its storage into the HTTP/2 DATA

@@ -29,9 +29,15 @@ MAC address keys. Android here is the Android build, whose host sets up the TUN 
 is every other Linux build. Every other entry is `info`: an unknown or unsupported key, a number that takes its default, a node option
 Concord reads differently, a `hosts` entry that is skipped for another reason, another option of an inbound listener, a TUN
 setting that differs (`congestion-controller`, `gso`), the TUN's package keys (`include-package`, `exclude-package`
-and `include-android-user`, whose apps the host picks), and a key an embedding app owns. `config.warnings` and `concord -t`
-return both levels, each with its `level` and a stable `code`; an `info` entry reaches only the log, at the `info`
-level, and an app that lists warnings shows none for a profile that has only those.
+and `include-android-user`, whose apps the host picks), a port below 1024 on Android, and a key an embedding app owns.
+`config.warnings` and `concord -t` return both levels, each with its `level` and a stable `code`; an `info` entry reaches
+only the log, at the `info` level, and an app that lists warnings shows none for a profile that has only those.
+
+An Android app cannot listen on a port below 1024, under mihomo either, so Concord does not try: `dns.listen`, `port`,
+`socks-port`, `mixed-port`, `redir-port`, `tproxy-port`, a `listeners` entry, `ss-config`, `vmess-config`, `tuic-server`
+or a tunnel there stays closed with a `privileged_port` entry, and is not reported as a service that failed to start.
+Inside the VPN the TUN still answers DNS. A port below 1024 that `config.patch` sets at run time is still tried, and
+reported when it fails.
 
 A key that a node's type does not have in mihomo, such as `reality-opts` on `hysteria2` or `alpn` on `socks5`, is
 ignored and noted at `info`, as is a `smux` that is not a map. A number mihomo keeps without checking its range, such as

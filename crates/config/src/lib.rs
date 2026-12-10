@@ -18,6 +18,7 @@ pub mod mesh;
 pub mod mitm;
 pub mod net;
 pub mod ntp;
+mod privileged_port;
 pub mod profile;
 pub mod protocol;
 pub mod provider;

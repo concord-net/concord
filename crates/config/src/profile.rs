@@ -15,6 +15,7 @@ use crate::mesh::MeshConfig;
 use crate::mitm::ScriptKind;
 use crate::mitm::modules::{AppliedModule, hosts_with_scripts, script_names};
 use crate::ntp::NtpConfig;
+use crate::privileged_port;
 use crate::provider::{
     ProxyProviderDef, ProxySource, RuleProviderDef, parse_proxy_provider, parse_rule_providers,
 };
@@ -627,7 +628,7 @@ pub fn load_raw(mut raw: RawConfig, options: &LoadOptions) -> Result<Profile> {
     let inbounds = crate::listener::from_general(&raw.general, options.platform, &mut report)?;
     crate::listener::check_refs(&inbounds, &names.known, &names.quarantined, &sub_rules)?;
 
-    Ok(Profile {
+    Ok(privileged_port::close_in(Profile {
         general,
         dns,
         tun,
@@ -655,7 +656,7 @@ pub fn load_raw(mut raw: RawConfig, options: &LoadOptions) -> Result<Profile> {
         inbounds,
         platform: options.platform,
         report,
-    })
+    }))
 }
 
 fn flag(map: &Map, key: &str) -> bool {

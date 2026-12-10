@@ -30,6 +30,7 @@ use crate::Map;
 use crate::error::{ConfigError, Result};
 use crate::lenient::{Fields, Ignored};
 use crate::net::parse_port_ranges;
+use crate::privileged_port;
 use crate::report::{Cause, Kind, LoadReport, Notice, Platform, SubjectKind};
 
 /// Every `type` mihomo's `listener/parse.go` knows. Those this core does not serve yet are
@@ -132,6 +133,13 @@ pub fn from_general(
         }
         report.report_ignored("", &f.take_ignored());
     }
+    for def in &mut defs.listeners {
+        if let Some(key) = def.default_of
+            && privileged_port::close_binds(&mut def.binds, platform)
+        {
+            report.add(privileged_port::inbound_notice(key, key));
+        }
+    }
     Ok(defs)
 }
 
@@ -186,7 +194,7 @@ pub fn read(
             skip => skip,
         });
         match parsed {
-            Ok((def, ignored)) => {
+            Ok((mut def, ignored)) => {
                 if !names.insert(def.name.clone()) {
                     return Err(ConfigError::new(format!(
                         "listener {} is the duplicate name",
@@ -201,6 +209,12 @@ pub fn read(
                     report.add(
                         Notice::new(kind, path.clone(), note.to_string())
                             .key(&note.key)
+                            .subject(SubjectKind::Listener, def.name.clone()),
+                    );
+                }
+                if privileged_port::close_binds(&mut def.binds, platform) {
+                    report.add(
+                        privileged_port::inbound_notice(path, "port")
                             .subject(SubjectKind::Listener, def.name.clone()),
                     );
                 }

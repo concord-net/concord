@@ -2,7 +2,9 @@
 //! otherwise than that profile asks changes behaviour. The expectations are written out here,
 //! not read from the code.
 
-use concord_config::{Cause, Level, LoadOptions, Platform, Warning, load_str};
+use std::net::SocketAddr;
+
+use concord_config::{Cause, Level, LoadOptions, Platform, Profile, Warning, load_str};
 
 use Platform::{Android, Linux, Macos, Windows};
 
@@ -11,12 +13,16 @@ const DESKTOP: &[Platform] = &[Linux, Macos, Windows];
 const LINUX: &[Platform] = &[Linux];
 const NOWHERE: &[Platform] = &[];
 
-fn notice(text: &str, code: &str, path: &str, platform: Platform) -> Warning {
+fn loaded(text: &str, platform: Platform) -> Profile {
     let options = LoadOptions {
         platform,
         ..LoadOptions::default()
     };
-    let reported = load_str(text, &options).unwrap().warnings();
+    load_str(text, &options).unwrap()
+}
+
+fn notice(text: &str, code: &str, path: &str, platform: Platform) -> Warning {
+    let reported = loaded(text, platform).warnings();
     let found = reported
         .iter()
         .find(|warning| warning.code() == code && warning.path() == path);
@@ -376,5 +382,149 @@ fn a_removed_ws_key_warns_only_when_ws_opts_does_not_give_what_it_asks_for() {
             ),
             "{network} {keys}"
         );
+    }
+}
+
+const LOW_PORTS: &str = "\
+port: 80
+socks-port: 81
+mixed-port: 1023
+redir-port: 83
+tproxy-port: 1
+dns: {enable: true, listen: '0.0.0.0:53'}
+listeners:
+  - {name: low, type: http, port: 80}
+  - {name: some, type: http, port: '1000-1030,443,0,8080'}
+ss-config: ss://aes-128-gcm:pw@127.0.0.1:443,127.0.0.1:8443
+vmess-config: vmess://u:b831381d-6324-4d53-ad4f-8cda48b30811@127.0.0.1:443
+tuic-server: {enable: true, listen: '127.0.0.1:443', token: [t]}
+tunnels: ['tcp,127.0.0.1:53,a.test:53', 'tcp,127.0.0.1:5353,a.test:53']
+";
+
+type Opened = (Vec<u16>, String, Vec<(String, Vec<u16>)>, Vec<u16>);
+
+fn opened(profile: &Profile) -> Opened {
+    let general = &profile.general;
+    let listeners = profile.inbounds.listeners.iter().map(|def| {
+        let ports = def.binds.addrs().iter().map(SocketAddr::port).collect();
+        (def.name.clone(), ports)
+    });
+    let tunnels = profile.inbounds.tunnels.iter();
+    (
+        vec![
+            general.port,
+            general.socks_port,
+            general.mixed_port,
+            general.redir_port,
+            general.tproxy_port,
+        ],
+        profile.dns.listen.clone(),
+        listeners.collect(),
+        tunnels.map(|tunnel| tunnel.address.port()).collect(),
+    )
+}
+
+fn listener(name: &str, ports: impl IntoIterator<Item = u16>) -> (String, Vec<u16>) {
+    (name.to_owned(), ports.into_iter().collect())
+}
+
+fn privileged(profile: &Profile) -> Vec<Warning> {
+    let mut found = profile.warnings();
+    found.retain(|warning| warning.code() == "privileged_port");
+    found
+}
+
+#[test]
+fn android_opens_no_port_below_1024_and_says_so_at_info() {
+    let profile = loaded(LOW_PORTS, Android);
+    let some = (1024..=1030).chain([0, 8080]);
+    assert_eq!(
+        opened(&profile),
+        (
+            vec![0; 5],
+            String::new(),
+            vec![
+                listener("low", []),
+                listener("some", some),
+                listener("DEFAULT-SHADOWSOCKS", [8443]),
+                listener("DEFAULT-VMESS", []),
+                listener("DEFAULT-TUIC", []),
+            ],
+            vec![5353],
+        )
+    );
+    let found = privileged(&profile);
+    let named: Vec<_> = found
+        .iter()
+        .map(|warning| {
+            assert_eq!(warning.level(), Level::Info, "{warning:?}");
+            let subject = warning.subject().map(|subject| subject.name.as_str());
+            (warning.path(), warning.key().unwrap(), subject)
+        })
+        .collect();
+    assert_eq!(
+        named,
+        [
+            ("listeners[0]", "port", Some("low")),
+            ("listeners[1]", "port", Some("some")),
+            ("ss-config", "ss-config", None),
+            ("vmess-config", "vmess-config", None),
+            ("tuic-server", "tuic-server", None),
+            ("port", "port", None),
+            ("socks-port", "socks-port", None),
+            ("mixed-port", "mixed-port", None),
+            ("redir-port", "redir-port", None),
+            ("tproxy-port", "tproxy-port", None),
+            ("dns.listen", "dns.listen", None),
+            ("tunnels[0]", "tunnels", None),
+        ]
+    );
+    for warning in found {
+        let says_dns = warning.message().contains("the TUN still answers DNS");
+        assert_eq!(says_dns, warning.path() == "dns.listen", "{warning:?}");
+    }
+}
+
+#[test]
+fn a_desktop_opens_the_ports_the_profile_names() {
+    let some = (1000..=1030).chain([443, 0, 8080]);
+    for platform in DESKTOP {
+        let profile = loaded(LOW_PORTS, *platform);
+        assert_eq!(
+            opened(&profile),
+            (
+                vec![80, 81, 1023, 83, 1],
+                "0.0.0.0:53".to_owned(),
+                vec![
+                    listener("low", [80]),
+                    listener("some", some.clone()),
+                    listener("DEFAULT-SHADOWSOCKS", [443, 8443]),
+                    listener("DEFAULT-VMESS", [443]),
+                    listener("DEFAULT-TUIC", [443]),
+                ],
+                vec![53, 5353],
+            ),
+            "{platform:?}"
+        );
+        assert_eq!(privileged(&profile), [], "{platform:?}");
+    }
+}
+
+#[test]
+fn android_leaves_alone_what_it_can_open_and_what_is_off() {
+    for text in [
+        "port: 0\nmixed-port: 1024\n",
+        "dns: {enable: true, listen: ':1024'}\n",
+        "dns: {enable: true, listen: '127.0.0.1:0'}\n",
+        "dns: {enable: false, listen: ':53'}\n",
+        "listeners:\n  - {name: in, type: http, port: 1024}\n",
+        "listeners:\n  - {name: in, type: http}\n",
+        "tunnels: ['tcp,127.0.0.1:1024,a.test:53']\n",
+    ] {
+        assert_eq!(privileged(&loaded(text, Android)), [], "{text}");
+    }
+    for listen in [":53", "localhost:53", "[::]:53"] {
+        let text = format!("dns: {{enable: true, listen: '{listen}'}}\n");
+        assert_eq!(loaded(&text, Android).dns.listen, "", "{listen}");
     }
 }

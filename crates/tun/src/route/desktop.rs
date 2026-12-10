@@ -181,79 +181,87 @@ mod manager {
     #[async_trait]
     impl RouteBackend for ManagerBackend {
         async fn apply(&mut self, op: Op, step: &Step) -> io::Result<()> {
-            #[cfg(windows)]
-            if let Step::StrictRoute(strict) = step {
-                match op {
-                    Op::Add => {
-                        let strict = strict.clone();
-                        let wfp = tokio::task::spawn_blocking(move || {
-                            super::super::wfp::install(&strict)
-                        })
-                        .await
-                        .map_err(io::Error::other)??;
-                        self.wfp = Some(wfp);
-                    }
-                    Op::Delete => self.wfp = None,
+            match step {
+                Step::Route(spec) => {
+                    let route = route_of(spec);
+                    tokio::task::spawn_blocking(move || {
+                        let mut manager = RouteManager::new()?;
+                        match op {
+                            Op::Add => add(&mut manager, &route),
+                            #[cfg(target_os = "macos")]
+                            Op::Delete => match still_ours(&manager.list()?, &route)? {
+                                true => manager.delete(&route),
+                                false => Ok(()),
+                            },
+                            #[cfg(windows)]
+                            Op::Delete => manager.delete(&route),
+                        }
+                    })
+                    .await
+                    .map_err(io::Error::other)?
                 }
-                return Ok(());
-            }
-            #[cfg(windows)]
-            if let Step::InterfaceBinding(binding) = step {
-                match op {
-                    Op::Add => {
-                        let binding = binding.clone();
-                        let enforcement = tokio::task::spawn_blocking(move || {
-                            super::super::ip_helper::enforce(binding)
-                        })
-                        .await
-                        .map_err(io::Error::other)??;
-                        self.binding = Some(enforcement);
-                    }
-                    Op::Delete => {
-                        let enforcement = self.binding.take();
-                        tokio::task::spawn_blocking(move || drop(enforcement))
+                #[cfg(windows)]
+                Step::StrictRoute(strict) => {
+                    match op {
+                        Op::Add => {
+                            let strict = strict.clone();
+                            let wfp = tokio::task::spawn_blocking(move || {
+                                super::super::wfp::install(&strict)
+                            })
                             .await
-                            .map_err(io::Error::other)?;
+                            .map_err(io::Error::other)??;
+                            self.wfp = Some(wfp);
+                        }
+                        Op::Delete => self.wfp = None,
                     }
+                    Ok(())
                 }
-                return Ok(());
-            }
-            #[cfg(target_os = "macos")]
-            if let Step::Dns { ifname, servers } = step {
-                match op {
-                    Op::Add => {
-                        let (ifname, servers) = (ifname.clone(), servers.clone());
-                        let registration = tokio::task::spawn_blocking(move || {
-                            super::super::system_dns::register(&ifname, &servers)
-                        })
-                        .await
-                        .map_err(io::Error::other)??;
-                        self.dns = Some(registration);
+                #[cfg(windows)]
+                Step::InterfaceBinding(binding) => {
+                    match op {
+                        Op::Add => {
+                            let binding = binding.clone();
+                            let enforcement = tokio::task::spawn_blocking(move || {
+                                super::super::ip_helper::enforce(binding)
+                            })
+                            .await
+                            .map_err(io::Error::other)??;
+                            self.binding = Some(enforcement);
+                        }
+                        Op::Delete => {
+                            let enforcement = self.binding.take();
+                            tokio::task::spawn_blocking(move || drop(enforcement))
+                                .await
+                                .map_err(io::Error::other)?;
+                        }
                     }
-                    Op::Delete => self.dns = None,
+                    Ok(())
                 }
-                let _ = concord_platform::run_quiet("/usr/bin/dscacheutil", &["-flushcache"]).await;
-                return Ok(());
+                #[cfg(target_os = "macos")]
+                Step::Dns { ifname, servers } => {
+                    match op {
+                        Op::Add => {
+                            let (ifname, servers) = (ifname.clone(), servers.clone());
+                            let registration = tokio::task::spawn_blocking(move || {
+                                super::super::system_dns::register(&ifname, &servers)
+                            })
+                            .await
+                            .map_err(io::Error::other)??;
+                            self.dns = Some(registration);
+                        }
+                        Op::Delete => self.dns = None,
+                    }
+                    let _ =
+                        concord_platform::run_quiet("/usr/bin/dscacheutil", &["-flushcache"]).await;
+                    Ok(())
+                }
+                // No plan of this platform holds these.
+                #[cfg(target_os = "macos")]
+                Step::StrictRoute(_) | Step::InterfaceBinding(_) => Ok(()),
+                #[cfg(windows)]
+                Step::Dns { .. } => Ok(()),
+                Step::Rule(_) | Step::RpFilter { .. } => Ok(()),
             }
-            let Step::Route(spec) = step else {
-                return Ok(());
-            };
-            let route = route_of(spec);
-            tokio::task::spawn_blocking(move || {
-                let mut manager = RouteManager::new()?;
-                match op {
-                    Op::Add => add(&mut manager, &route),
-                    #[cfg(target_os = "macos")]
-                    Op::Delete => match still_ours(&manager.list()?, &route)? {
-                        true => manager.delete(&route),
-                        false => Ok(()),
-                    },
-                    #[cfg(windows)]
-                    Op::Delete => manager.delete(&route),
-                }
-            })
-            .await
-            .map_err(io::Error::other)?
         }
     }
 }

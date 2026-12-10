@@ -212,12 +212,12 @@ pub struct Plan {
 }
 
 impl Plan {
-    /// After the routes, before the rules (sing-tun `611d83b7` `tun_linux.go:398-412`). Only
-    /// Linux plans have rules; elsewhere the position changes nothing.
+    /// Where the first rule goes in, the routes before it already in (sing-tun `611d83b7`
+    /// `tun_linux.go:398-412`).
     fn sweep_at(&self) -> usize {
         self.steps
             .iter()
-            .position(|step| !matches!(step, Step::RpFilter { .. } | Step::Route(_)))
+            .position(|step| matches!(step, Step::Rule(_)))
             .unwrap_or(self.steps.len())
     }
 }

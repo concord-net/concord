@@ -7,7 +7,8 @@ use crate::options::Prefix;
 /// stay off it: tcpip.sys ignores `IP_UNICAST_IF` and `IPV6_UNICAST_IF` for unicast
 /// destinations on an interface with forwarding or weak host send enabled for that family. As
 /// sing-tun `611d83b7` `tun_bind_windows.go:35-89`, weak host send is turned off while the TUN
-/// runs, and forwarding, which a hotspot depends on, is only warned about.
+/// runs, and forwarding, which a hotspot depends on, is only warned about. The TUN's own
+/// default route is kept in use besides.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InterfaceBinding {
     pub tun_index: u32,
@@ -41,6 +42,23 @@ pub(super) struct IpInterface {
     pub index: u32,
     pub forwarding: bool,
     pub weak_host_send: bool,
+    pub default_route: DefaultRoute,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct DefaultRoute {
+    pub disabled: bool,
+    pub automatic_metric: bool,
+    pub metric: u32,
+}
+
+impl DefaultRoute {
+    /// The metric is the one `device::build` creates the TUN with.
+    pub(super) const OF_TUN: Self = DefaultRoute {
+        disabled: false,
+        automatic_metric: false,
+        metric: 0,
+    };
 }
 
 pub(super) trait IpInterfaces {
@@ -55,12 +73,17 @@ pub(super) trait IpInterfaces {
 
     /// Leaves every other setting of the interface as it is.
     fn set_weak_host_send(&mut self, luid: u64, family: Family, enabled: bool) -> io::Result<()>;
+
+    /// Sets [`DefaultRoute::OF_TUN`] and leaves every other setting of the interface as it is.
+    fn restore_default_route(&mut self, luid: u64, family: Family) -> io::Result<()>;
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Notice {
     Disabled(Family, String),
     Forwarding(Family, String),
+    /// With what the TUN was found to have.
+    Restored(Family, DefaultRoute),
     Failed(String),
 }
 
@@ -77,6 +100,14 @@ impl Notice {
                  binding and route outbound connections back into the TUN; if it is enabled by \
                  Mobile Hotspot or Internet Connection Sharing, share the TUN interface instead",
                 label(*family)
+            ),
+            Notice::Restored(family, found) => tracing::info!(
+                "restored {} default route options of the TUN (disable default routes: {}, \
+                 automatic metric: {}, metric: {})",
+                label(*family),
+                found.disabled,
+                found.automatic_metric,
+                found.metric
             ),
             Notice::Failed(what) => tracing::error!("{what}"),
         }
@@ -130,6 +161,7 @@ impl<T: IpInterfaces> Enforcer<T> {
             };
             for interface in listed {
                 if interface.index == self.binding.tun_index {
+                    notices.extend(keep_default_route(&mut self.interfaces, family, interface));
                     continue;
                 }
                 let key = (interface.luid, family);
@@ -189,6 +221,26 @@ impl<T: IpInterfaces> Enforcer<T> {
     }
 }
 
+/// A RAS connection that uses the default gateway of the remote network disables the default
+/// routes of every other interface, those made later too, and redialing it makes their
+/// metrics automatic again (sing-tun `95b95fdbf4fc` `tun_interface_windows.go:46-70`).
+fn keep_default_route(
+    interfaces: &mut impl IpInterfaces,
+    family: Family,
+    tun: IpInterface,
+) -> Option<Notice> {
+    if tun.default_route == DefaultRoute::OF_TUN {
+        return None;
+    }
+    Some(match interfaces.restore_default_route(tun.luid, family) {
+        Ok(()) => Notice::Restored(family, tun.default_route),
+        Err(err) => Notice::Failed(format!(
+            "restore {} default route options of the TUN: {err}",
+            label(family)
+        )),
+    })
+}
+
 impl<T: IpInterfaces> Drop for Enforcer<T> {
     fn drop(&mut self) {
         self.restore().iter().for_each(Notice::log);
@@ -213,6 +265,7 @@ mod tests {
         default: Option<u32>,
         refuses: Option<u32>,
         writes: Vec<(u32, Family, bool)>,
+        restored: Vec<(u32, Family)>,
     }
 
     impl Host {
@@ -227,6 +280,15 @@ mod tests {
                     index,
                     forwarding: false,
                     weak_host_send: false,
+                    default_route: if index == TUN {
+                        DefaultRoute::OF_TUN
+                    } else {
+                        DefaultRoute {
+                            disabled: false,
+                            automatic_metric: true,
+                            metric: 25,
+                        }
+                    },
                 };
                 self.interfaces.push((family, interface));
                 self.interfaces.len() - 1
@@ -277,6 +339,17 @@ mod tests {
             }
             host.writes.push((index, family, enabled));
             host.with(index, family).weak_host_send = enabled;
+            Ok(())
+        }
+
+        fn restore_default_route(&mut self, luid: u64, family: Family) -> io::Result<()> {
+            let mut host = lock(&self.0);
+            let index = (luid >> 32) as u32;
+            if host.refuses == Some(index) {
+                return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+            }
+            host.restored.push((index, family));
+            host.with(index, family).default_route = DefaultRoute::OF_TUN;
             Ok(())
         }
     }
@@ -391,5 +464,56 @@ mod tests {
         lock(&host.0).refuses = None;
         drop(enforcer);
         assert_eq!(writes(&host), []);
+    }
+
+    #[test]
+    fn the_tun_gets_its_default_route_back_whatever_was_changed() {
+        let host = Fake::default();
+        lock(&host.0).with(TUN, Family::V4);
+        lock(&host.0).with(TUN, Family::V6).default_route.disabled = true;
+        lock(&host.0)
+            .with(ETHERNET, Family::V4)
+            .default_route
+            .disabled = true;
+        let mut enforcer = enforcer(&host, &["0.0.0.0/0"]);
+        assert_eq!(enforcer.enforce(), []);
+
+        let kept = DefaultRoute::OF_TUN;
+        for found in [
+            DefaultRoute {
+                disabled: true,
+                ..kept
+            },
+            DefaultRoute {
+                automatic_metric: true,
+                ..kept
+            },
+            DefaultRoute { metric: 25, ..kept },
+        ] {
+            lock(&host.0).with(TUN, Family::V4).default_route = found;
+            assert_eq!(enforcer.enforce(), [Notice::Restored(Family::V4, found)]);
+            assert_eq!(enforcer.enforce(), []);
+        }
+        assert_eq!(lock(&host.0).restored, [(TUN, Family::V4); 3]);
+        assert_eq!(writes(&host), []);
+    }
+
+    #[test]
+    fn a_tun_that_refuses_its_default_route_is_reported_and_tried_again() {
+        let host = Fake::default();
+        lock(&host.0).with(TUN, Family::V4).default_route.disabled = true;
+        lock(&host.0).refuses = Some(TUN);
+        let mut enforcer = enforcer(&host, &["0.0.0.0/0"]);
+
+        assert!(matches!(
+            enforcer.enforce().as_slice(),
+            [Notice::Failed(what)]
+                if what.starts_with("restore IPv4 default route options of the TUN")
+        ));
+        lock(&host.0).refuses = None;
+        assert!(matches!(
+            enforcer.enforce().as_slice(),
+            [Notice::Restored(Family::V4, _)]
+        ));
     }
 }

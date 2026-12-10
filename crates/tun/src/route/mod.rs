@@ -119,7 +119,8 @@ pub enum Step {
     },
     /// Windows firewall filters for `strict-route`; they live as long as the session.
     StrictRoute(StrictRoute),
-    /// Weak host send off on the other Windows interfaces for as long as the session lives.
+    /// Weak host send off on the other Windows interfaces, and the TUN's default route kept in
+    /// use, for as long as the session lives.
     InterfaceBinding(InterfaceBinding),
 }
 

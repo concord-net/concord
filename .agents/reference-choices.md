@@ -76,7 +76,7 @@ something, read the reference's path for a host that supplies it.
 | Area | Reference to read | Default path, not to be confused with |
 |---|---|---|
 | TUN stack | sing-box's sing-tun Go stack: `stack.go` (`""` and `"go"` select `NewGo`), `stack_go*.go`, `gtcpip/` | gVisor, `system` and `mixed` are optional stacks. mihomo `3c0d10a5` does not run this stack: its `tun` section defaults to `mips` (`config/config.go:548`, `listener/sing_tun/server.go:512`; metacubex/sing-tun `v0.4.29` `stack.go:45-47` builds metacubex/mipstack `9a80a07eaeb9`), so agreeing with sing-tun says nothing about what mihomo does |
-| TUN routes, rules and exclusions | sing-tun `611d83b7` `tun_linux.go` (`Start` `:375-415`, `Close` `:427-440`, `unsetRoute0` `:1227-1234`, `unsetRules` `:1236-1270`), `tun_darwin.go` (`setRoutes` `:518-558`, `unsetRoutes` `:564-586`), `tun_windows.go` (`Start` `:180-212`, `Close` `:676-701`), `tun_bind_windows.go`; sing-box `v1.15.0-alpha.13` `adapter/lifecycle.go:128-142` and `protocol/tun/inbound.go:476`, `:513` for the close order | mihomo `listener/sing_tun` hands the device to sing-tun; it is not a separate reference |
+| TUN routes, rules and exclusions | sing-tun `611d83b7` `tun_linux.go` (`Start` `:375-415`, `Close` `:427-440`, `unsetRoute0` `:1227-1234`, `unsetRules` `:1236-1270`), `tun_darwin.go` (`setRoutes` `:518-558`, `unsetRoutes` `:564-586`), `tun_windows.go` (`Start` `:180-212`, `Close` `:676-701`), `tun_bind_windows.go`, and for the TUN's own default route options sing-tun `95b95fdbf4fc` `tun_interface_windows.go:46-70`; sing-box `v1.15.0-alpha.13` `adapter/lifecycle.go:128-142` and `protocol/tun/inbound.go:476`, `:513` for the close order | mihomo `listener/sing_tun` hands the device to sing-tun; it is not a separate reference |
 | DNS hijack from TUN | sing-box `v1.15.0-alpha.13` `route/dns.go`, `protocol/dns/handle.go` and `dns/router.go` for handing a hijacked query to the resolver, its deadline and writing the reply back; mihomo `3c0d10a5` `listener/sing_tun/dns.go` for which queries are hijacked | |
 | HTTP/1 forward proxy inbound | mihomo `3c0d10a5` `listener/http/` (`server.go`, `proxy.go`, `client.go`, `upgrade.go`) for request framing, header rewriting, forwarding and retry; sing-box `v1.15.0-alpha.13` `protocol/http/inbound.go` for the listener's Go shape | `listener/mixed/mixed.go` reaches the same HTTP path; it is not a separate reference |
 | SOCKS inbound and listener reload | mihomo `3c0d10a5` `listener/socks/` (`tcp.go`, `udp.go`) for the SOCKS UDP association and what it announces, `listener/listener.go` for reloading a listener; sing-box `v1.15.0-alpha.13` `protocol/socks/inbound.go` for the listener's lifecycle | |
@@ -368,6 +368,13 @@ Concord already takes these from the references; keep them unless the reference 
   `forwarding_on_the_default_interface_is_warned_about_once_and_left_on`,
   `dropping_it_restores_what_it_turned_off_and_is_still_there` and
   `windows_enforces_interface_binding_in_the_routed_families_before_any_route` hold it.
+  One thing follows the newer sing-tun `95b95fdbf4fc` `enforceInterfaceOptions`
+  (`tun_interface_windows.go:46-70`) instead of the pin: on the same pass, a TUN whose default routes are disabled,
+  or whose metric is automatic or not 0, gets them back, since a RAS connection that uses the remote network's
+  default gateway changes them. Concord tells the TUN's rows by its interface index, where sing-tun compares the
+  LUID. That revision no longer turns weak host send back on at close; Concord keeps the pin's restore.
+  `the_tun_gets_its_default_route_back_whatever_was_changed` and
+  `a_tun_that_refuses_its_default_route_is_reported_and_tried_again` hold it.
 
 - [language-neutral] **TUN interface addresses** follow sing-tun `611d83b7`: every prefix of each family goes on the
   interface, one at a time on Linux and macOS (`tun_linux.go:181-194`, `tun_darwin.go:269`, `:305`) and as one list

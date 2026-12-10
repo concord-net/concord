@@ -15,7 +15,7 @@ use windows_sys::Win32::NetworkManagement::Ndis::{IF_MAX_STRING_SIZE, NET_LUID_L
 use windows_sys::Win32::Networking::WinSock::{ADDRESS_FAMILY, AF_INET, AF_INET6, AF_UNSPEC};
 
 use super::Family;
-use super::binding::{Enforcer, InterfaceBinding, IpInterface, IpInterfaces, Notice};
+use super::binding::{DefaultRoute, Enforcer, InterfaceBinding, IpInterface, IpInterfaces, Notice};
 
 fn check(code: u32) -> io::Result<()> {
     if code == NO_ERROR {
@@ -38,6 +38,25 @@ fn row_of(luid: u64, family: Family) -> MIB_IPINTERFACE_ROW {
         InterfaceLuid: NET_LUID_LH { Value: luid },
         ..Default::default()
     }
+}
+
+/// Writes what `change` sets and leaves every other setting of the interface as it is.
+fn update(
+    luid: u64,
+    family: Family,
+    change: impl FnOnce(&mut MIB_IPINTERFACE_ROW),
+) -> io::Result<()> {
+    let mut row = MIB_IPINTERFACE_ROW::default();
+    // `InitializeIpInterfaceEntry` fills every field with the value `SetIpInterfaceEntry`
+    // leaves unchanged.
+    // SAFETY: `row` is a valid, writable MIB_IPINTERFACE_ROW.
+    unsafe { InitializeIpInterfaceEntry(&mut row) };
+    let key = row_of(luid, family);
+    row.Family = key.Family;
+    row.InterfaceLuid = key.InterfaceLuid;
+    change(&mut row);
+    // SAFETY: `row` was initialized above and names the interface.
+    check(unsafe { SetIpInterfaceEntry(&mut row) })
 }
 
 struct System;
@@ -63,6 +82,11 @@ impl IpInterfaces for System {
                 index: row.InterfaceIndex,
                 forwarding: row.ForwardingEnabled,
                 weak_host_send: row.WeakHostSend,
+                default_route: DefaultRoute {
+                    disabled: row.DisableDefaultRoutes,
+                    automatic_metric: row.UseAutomaticMetric,
+                    metric: row.Metric,
+                },
             })
             .collect();
         // SAFETY: the table came from `GetIpInterfaceTable` and `rows` is not read again.
@@ -94,17 +118,15 @@ impl IpInterfaces for System {
     }
 
     fn set_weak_host_send(&mut self, luid: u64, family: Family, enabled: bool) -> io::Result<()> {
-        let mut row = MIB_IPINTERFACE_ROW::default();
-        // `InitializeIpInterfaceEntry` fills every field with the value `SetIpInterfaceEntry`
-        // leaves unchanged.
-        // SAFETY: `row` is a valid, writable MIB_IPINTERFACE_ROW.
-        unsafe { InitializeIpInterfaceEntry(&mut row) };
-        let key = row_of(luid, family);
-        row.Family = key.Family;
-        row.InterfaceLuid = key.InterfaceLuid;
-        row.WeakHostSend = enabled;
-        // SAFETY: `row` was initialized above and names the interface.
-        check(unsafe { SetIpInterfaceEntry(&mut row) })
+        update(luid, family, |row| row.WeakHostSend = enabled)
+    }
+
+    fn restore_default_route(&mut self, luid: u64, family: Family) -> io::Result<()> {
+        update(luid, family, |row| {
+            row.DisableDefaultRoutes = DefaultRoute::OF_TUN.disabled;
+            row.UseAutomaticMetric = DefaultRoute::OF_TUN.automatic_metric;
+            row.Metric = DefaultRoute::OF_TUN.metric;
+        })
     }
 }
 

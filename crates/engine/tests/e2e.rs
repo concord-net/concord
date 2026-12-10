@@ -61,6 +61,9 @@ mod mesh;
 #[path = "e2e/provider_warnings.rs"]
 mod provider_warnings;
 
+#[path = "e2e/dns_upstream.rs"]
+mod dns_upstream;
+
 const PATIENCE: Duration = Duration::from_secs(10);
 
 #[derive(Default)]

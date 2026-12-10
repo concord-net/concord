@@ -454,12 +454,14 @@ pub(crate) struct Own<'a> {
     pub proxy: Option<&'a str>,
     pub mesh_use: MeshUse,
     pub live: LiveOptions,
+    pub dns_upstream: bool,
 }
 
 impl Own<'_> {
-    fn flow(&self, network: Network, runtime: &Runtime) -> io::Result<FlowState> {
+    pub(crate) fn flow(&self, network: Network, runtime: &Runtime) -> io::Result<FlowState> {
         let mut flow = inner_flow(self.target, network, self.proxy);
         flow.mesh_use = self.mesh_use;
+        flow.dns_upstream = self.dns_upstream;
         pre_handle(&mut flow, &runtime.dns).map_err(concord_common::io_error)?;
         Ok(flow)
     }

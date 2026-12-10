@@ -10,11 +10,13 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use async_trait::async_trait;
 use concord_common::packet::PacketSession;
 use concord_common::sync::lock;
-use concord_common::{Address, BoxStream, InboundKind, io_error};
+use concord_common::{Address, BoxStream, InboundKind, Network, io_error};
 use concord_dns::{RESPECT_RULES, UpstreamDialer, UpstreamTunnel};
+use concord_group::Resolved;
 
 use crate::flow::MeshUse;
 use crate::runtime::{Inner, LiveOptions, Runtime};
+use crate::target::hosts_address;
 use crate::tcp;
 
 /// The runtime a config's dialers dial in. While the config is being built it has none,
@@ -133,6 +135,7 @@ impl Dialing {
             proxy: (via != RESPECT_RULES).then_some(via),
             mesh_use: self.mesh_use,
             live: held.live,
+            dns_upstream: true,
         };
         Ok((held, own))
     }
@@ -144,6 +147,28 @@ impl UpstreamDialer for Dialing {
         self.held
             .as_ref()
             .is_some_and(|held| held.runtime.outbounds.node(via).is_some())
+    }
+
+    fn needs_address(&self, via: &str, target: &Address) -> bool {
+        // The rules would look a name up with this resolver, and so might the outbound they pick.
+        if via == RESPECT_RULES {
+            return true;
+        }
+        let Ok((held, own)) = self.own(via, target) else {
+            return false;
+        };
+        let Ok(flow) = own.flow(Network::Tcp, &held.runtime) else {
+            return false;
+        };
+        let host = flow.host.as_deref();
+        // The dial takes a hosts entry's address by itself.
+        if host.is_some_and(|host| hosts_address(&held.runtime, host).is_some()) {
+            return false;
+        }
+        matches!(
+            held.runtime.outbounds.preview(via, &flow.meta, host),
+            Resolved::Route { leaf, .. } if leaf.info().kind.is_l3()
+        )
     }
 
     async fn connect(&self, via: &str, target: &Address) -> io::Result<BoxStream> {

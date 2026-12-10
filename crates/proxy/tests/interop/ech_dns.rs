@@ -36,6 +36,10 @@ impl UpstreamDialer for NoTunnel {
         false
     }
 
+    fn needs_address(&self, _via: &str, _target: &Address) -> bool {
+        false
+    }
+
     async fn connect(&self, _via: &str, _target: &Address) -> io::Result<BoxStream> {
         Err(io::Error::other("no tunnel"))
     }

@@ -39,6 +39,9 @@ pub trait UpstreamDialer: Send + Sync {
     /// interface to bind the upstream's socket to, as `#en0` does.
     fn knows(&self, via: &str) -> bool;
 
+    /// Whether a connection to `target` through `via` is to be given an address, not a name.
+    fn needs_address(&self, via: &str, target: &Address) -> bool;
+
     async fn connect(&self, via: &str, target: &Address) -> io::Result<BoxStream>;
 
     async fn bind_udp(&self, via: &str, target: &Address) -> io::Result<Arc<dyn PacketSession>>;
@@ -276,13 +279,11 @@ impl Connector {
     pub(crate) async fn tcp(&self, host: &str, port: u16, cx: Cx) -> io::Result<BoxStream> {
         let dialer = self.dialer();
         if let Some((dialer, name)) = self.tunnel(&dialer, None)? {
-            let target = match &self.via {
-                Via::Rules => {
-                    let ip = self.resolve(host, cx).await?;
-                    Address::Socket(SocketAddr::new(first_ip(&ip)?, port))
-                }
-                _ => Address::new(host, port),
-            };
+            let mut target = Address::new(host, port);
+            if dialer.needs_address(&name, &target) {
+                let ips = self.resolve(host, cx).await?;
+                target = Address::Socket(SocketAddr::new(first_ip(&ips)?, port));
+            }
             return passing(&name, dialer.connect(&name, &target)).await;
         }
         let ips = self.resolve(host, cx).await?;

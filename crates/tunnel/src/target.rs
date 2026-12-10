@@ -81,8 +81,9 @@ impl Via {
     }
 }
 
-/// The address a flow is dialed at: what the joined network took it for, else a hosts entry
-/// picked again as mihomo's `handleTCPConn` does, else its name.
+/// The address a flow is dialed at: what the joined network took it for, else the address a
+/// DNS upstream's connection was given for an L3 leaf, which the DNS mapping may since have
+/// named, else a hosts entry picked again as mihomo's `handleTCPConn` does, else its name.
 pub(crate) fn stream_target(
     runtime: &Runtime,
     flow: &mut FlowState,
@@ -91,16 +92,27 @@ pub(crate) fn stream_target(
     if let Some(claimed) = decision.claimed_target(flow) {
         return claimed;
     }
+    if flow.dns_upstream
+        && decision.leaf.info().kind.is_l3()
+        && matches!(flow.meta.dst, Address::Socket(_))
+    {
+        return flow.meta.dst.clone();
+    }
     if let Some(host) = &flow.host
-        && let (Some(node), true) = runtime.dns.hosts().search(host, false)
-        && let Some(ip) = node.rand_ip()
-        && !runtime.dns.is_fake_ip(ip)
+        && let Some(ip) = hosts_address(runtime, host)
     {
         flow.dst_ip = Some(ip);
         flow.dns_mode = Some(DnsMode::Hosts);
         return flow.pure_address();
     }
     flow.remote_address()
+}
+
+pub(crate) fn hosts_address(runtime: &Runtime, host: &str) -> Option<IpAddr> {
+    let (Some(node), true) = runtime.dns.hosts().search(host, false) else {
+        return None;
+    };
+    node.rand_ip().filter(|ip| !runtime.dns.is_fake_ip(*ip))
 }
 
 /// Where a forwarded datagram flow's session is sent: always an address.

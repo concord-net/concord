@@ -331,6 +331,10 @@ impl UpstreamDialer for NoDialerImpl {
         false
     }
 
+    fn needs_address(&self, _via: &str, _target: &concord_common::Address) -> bool {
+        false
+    }
+
     async fn connect(
         &self,
         _via: &str,
@@ -365,6 +369,10 @@ impl UpstreamTunnel for NodeDialer {
 impl UpstreamDialer for NodeDialer {
     fn knows(&self, via: &str) -> bool {
         via == "node"
+    }
+
+    fn needs_address(&self, _via: &str, _target: &concord_common::Address) -> bool {
+        false
     }
 
     async fn connect(
@@ -410,6 +418,10 @@ impl UdpDialer {
     pub fn asked(&self) -> Vec<(String, concord_common::Address)> {
         lock(&self.asked).clone()
     }
+
+    pub fn connects(&self) -> Vec<(String, concord_common::Address)> {
+        lock(&self.connects).clone()
+    }
 }
 
 struct NoNames;
@@ -438,6 +450,10 @@ impl UpstreamTunnel for UdpDialer {
 impl UpstreamDialer for UdpDialer {
     fn knows(&self, via: &str) -> bool {
         self.names.contains(&via)
+    }
+
+    fn needs_address(&self, via: &str, _target: &concord_common::Address) -> bool {
+        via == "DIRECT"
     }
 
     async fn connect(

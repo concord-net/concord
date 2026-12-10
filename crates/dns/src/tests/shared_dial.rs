@@ -262,6 +262,10 @@ impl crate::UpstreamDialer for CountingDialer {
         via == "node"
     }
 
+    fn needs_address(&self, _via: &str, _target: &Address) -> bool {
+        false
+    }
+
     async fn connect(&self, _via: &str, _target: &Address) -> io::Result<BoxStream> {
         self.attempt()?;
         if let Some(barrier) = &self.barrier {

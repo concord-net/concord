@@ -48,6 +48,7 @@ pub(crate) struct FlowState {
     /// Every address the rules' lookup gave.
     pub resolved: Vec<IpAddr>,
     pub mesh_use: MeshUse,
+    pub dns_upstream: bool,
     pub timing: ConnTiming,
     pub dns_queries: Vec<u64>,
 }
@@ -128,6 +129,7 @@ impl FlowState {
             http: None,
             resolved: Vec::new(),
             mesh_use: MeshUse::Allowed,
+            dns_upstream: false,
             timing: ConnTiming::start(),
             dns_queries: Vec::new(),
         }

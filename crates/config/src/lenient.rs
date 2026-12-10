@@ -460,13 +460,6 @@ impl<'a> Fields<'a> {
         }
     }
 
-    /// Like [`Fields::ignore`] for a key whose being ignored changes what the profile asks for.
-    pub fn ignore_with_warning(&mut self, cause: Cause, key: &str, why: &str) {
-        if self.lookup(key).is_some_and(crate::raw::asks_for_something) {
-            self.note(Kind::Warn(cause), key, why.to_string());
-        }
-    }
-
     /// Like [`Fields::ignore`] for a switch whose `false` is the behaviour this core already has.
     pub fn ignore_switch(&mut self, key: &str, why: &str) {
         if self.lookup(key) != Some(&Value::Bool(false)) {

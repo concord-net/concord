@@ -42,6 +42,14 @@ impl SubjectKind {
             SubjectKind::Listener => "listener",
         }
     }
+
+    /// The code of an info notice about one of its options.
+    pub(crate) fn option_code(self) -> &'static str {
+        match self {
+            SubjectKind::Node => "proxy_option",
+            SubjectKind::Listener => "listener_option",
+        }
+    }
 }
 
 /// The node or listener a notice is about; its name opens the message.
@@ -50,6 +58,8 @@ pub struct Subject {
     pub kind: SubjectKind,
     pub name: String,
 }
+
+pub(crate) const IGNORED: &str = "key is not supported by this core and is ignored";
 
 /// A notice as the load records it. Its level and wording depend on the platform it is read for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -70,6 +80,29 @@ impl Notice {
             subject: None,
             text: text.into(),
         }
+    }
+
+    /// What reading a map left out, `about` the node or listener the map describes.
+    pub(crate) fn ignored(
+        note: &Ignored,
+        path: impl Into<String>,
+        about: Option<(SubjectKind, &str)>,
+    ) -> Self {
+        let kind = match (note.kind, about) {
+            (Kind::Info(_), Some((subject, _))) => Kind::Info(subject.option_code()),
+            (kind, _) => kind,
+        };
+        let notice = Notice::new(kind, path, note.to_string()).key(&note.key);
+        match about {
+            Some((subject, name)) => notice.subject(subject, name),
+            None => notice,
+        }
+    }
+
+    /// About a key of the profile that this core does not act on.
+    pub(crate) fn ignored_key(kind: Kind, path: impl Into<String>, text: &str) -> Self {
+        let path = path.into();
+        Notice::new(kind, path.clone(), text).key(path)
     }
 
     /// The profile key the notice is about, the same for every place it was found, except a DNS
@@ -165,7 +198,7 @@ impl LoadReport {
     pub fn report_ignored(&mut self, prefix: &str, notes: &[Ignored]) {
         for note in notes {
             let path = format!("{prefix}{}", note.key);
-            self.add(Notice::new(note.kind, path, note.to_string()).key(&note.key));
+            self.add(Notice::ignored(note, path, None));
         }
     }
 

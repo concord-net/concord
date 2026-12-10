@@ -150,7 +150,6 @@ fn xhttp_opts(f: &mut Fields<'_>, caps: &Capabilities) -> R<XhttpOpts> {
     Ok(out)
 }
 
-/// A removed key matters only when what is in effect does not already give all it asks for.
 /// Paths and headers can carry credentials, so no message quotes them.
 fn removed_ws_keys(f: &mut Fields<'_>, transport: &Transport) {
     let ws = match transport {
@@ -171,40 +170,30 @@ fn removed_ws_keys(f: &mut Fields<'_>, transport: &Transport) {
         return;
     };
     if let Some(old) = path {
-        if old
+        let same = old
             .as_str()
-            .is_some_and(|old| rooted(old) == rooted(&ws.path))
-        {
-            f.note_skipped(
-                "ws-path",
-                "it was removed, and the path in effect is the same",
-            );
+            .is_some_and(|old| rooted(old) == rooted(&ws.path));
+        let why = if same {
+            "it was removed, and the path in effect is the same"
+        } else if ws.path.is_empty() {
+            "it was removed and ws-opts.path is not set, so the path is /"
         } else {
-            let why = if ws.path.is_empty() {
-                "it was removed and ws-opts.path is not set, so the path is /"
-            } else {
-                "it was removed, and ws-opts.path takes effect and differs"
-            };
-            f.warn_skipped(Cause::LegacyWsKey, "ws-path", why);
-        }
+            "it was removed, and ws-opts.path takes effect and differs"
+        };
+        f.note_skipped("ws-path", why);
     }
     if let Some(old) = headers {
-        if old
+        let same = old
             .as_object()
-            .is_some_and(|old| has_headers(&ws.headers, old))
-        {
-            f.note_skipped(
-                "ws-headers",
-                "it was removed, and ws-opts.headers has all of it",
-            );
+            .is_some_and(|old| has_headers(&ws.headers, old));
+        let why = if same {
+            "it was removed, and ws-opts.headers has all of it"
+        } else if ws.headers.is_empty() {
+            "it was removed and ws-opts.headers is not set"
         } else {
-            let why = if ws.headers.is_empty() {
-                "it was removed and ws-opts.headers is not set"
-            } else {
-                "it was removed, and ws-opts.headers takes effect and differs"
-            };
-            f.warn_skipped(Cause::LegacyWsKey, "ws-headers", why);
-        }
+            "it was removed, and ws-opts.headers takes effect and differs"
+        };
+        f.note_skipped("ws-headers", why);
     }
 }
 

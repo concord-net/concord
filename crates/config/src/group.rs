@@ -10,7 +10,6 @@ use crate::filter;
 use crate::lenient::{Fields, Ignored};
 use crate::net::parse_unsigned_ranges;
 use crate::proxy::ProxyDef;
-use crate::report::Cause;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GroupKind {
@@ -293,12 +292,8 @@ pub fn parse_group(map: &Map) -> Result<GroupDef> {
         "" => "*".to_string(),
         text => text.to_string(),
     };
-    for (key, cause) in [
-        ("routing-mark", Cause::GroupRoutingMark),
-        ("interface-name", Cause::GroupInterfaceName),
-        ("dialer-proxy", Cause::GroupDialerProxy),
-    ] {
-        f.ignore_with_warning(cause, key, "a group does not dial");
+    for key in ["routing-mark", "interface-name", "dialer-proxy"] {
+        f.ignore(key, "a group does not dial");
     }
     def.ignored = f.take_ignored();
     Ok(def)

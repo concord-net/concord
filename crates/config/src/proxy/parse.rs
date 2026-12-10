@@ -23,7 +23,6 @@ use super::types::*;
 use crate::Map;
 use crate::error::{ConfigError, Result};
 use crate::lenient::Fields;
-use crate::report::Cause;
 
 pub const T0_PROXY_TYPES: &[&str] = &[
     "direct",
@@ -626,10 +625,8 @@ mod tests {
     }
 
     fn texts(def: &ProxyDef) -> Vec<String> {
-        crate::proxy::proxy_notes(def)
-            .into_iter()
-            .map(|note| note.text)
-            .collect()
+        let ignored = def.ignored.iter().map(ToString::to_string);
+        ignored.chain(crate::proxy::proxy_notes(def)).collect()
     }
 
     fn def(value: Value) -> ProxyDef {

@@ -632,6 +632,7 @@ async fn a_node_that_cannot_be_built_is_set_aside_and_the_config_runs() {
         [
             ("proxy_quarantined", "proxies.pin".to_string()),
             ("proxy_quarantined", "proxies.ws-reality".to_string()),
+            ("proxy_quarantined", "proxy-providers.inline[0]".to_string()),
         ]
     );
     rig.engine.shutdown().await;

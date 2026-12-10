@@ -2,7 +2,6 @@ use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
 
 use super::types::*;
-use crate::report::Kind;
 
 /// A WireGuard `dns` entry the core can use, and whether it is TCP: plain UDP, or `udp://` or `tcp://` with an
 /// address.
@@ -89,46 +88,20 @@ fn unavailable_congestion(kind: &ProxyKind) -> Option<&str> {
     name.eq_ignore_ascii_case("bbr3").then_some(name.as_str())
 }
 
-pub struct ProxyNote {
-    pub kind: Kind,
-    pub key: Option<String>,
-    pub text: String,
-}
-
-impl ProxyNote {
-    fn info(text: String) -> Self {
-        ProxyNote {
-            kind: Kind::Info("proxy_option"),
-            key: None,
-            text,
-        }
-    }
-}
-
-/// What the node's options say that the app should show, beyond what makes it unsupported.
-pub fn proxy_notes(def: &ProxyDef) -> Vec<ProxyNote> {
-    let mut out: Vec<ProxyNote> = def
-        .ignored
-        .iter()
-        .map(|note| ProxyNote {
-            kind: match note.kind {
-                Kind::Info(_) => Kind::Info("proxy_option"),
-                warn => warn,
-            },
-            key: Some(note.key.clone()),
-            text: note.to_string(),
-        })
-        .collect();
+/// What the node's options say that the app should show, beyond the keys it ignores and what makes
+/// it unsupported.
+pub(crate) fn proxy_notes(def: &ProxyDef) -> Vec<String> {
+    let mut out = Vec::new();
     if let Some(name) = unavailable_congestion(&def.kind) {
-        out.push(ProxyNote::info(format!(
+        out.push(format!(
             "ip-stack.congestion-controller {name} is not available, so cubic runs instead"
-        )));
+        ));
     }
     for (key, value) in fingerprints(&def.kind) {
         if let Some(modern) = deprecated_fingerprint(value) {
-            out.push(ProxyNote::info(format!(
+            out.push(format!(
                 "{key} `{value}` is deprecated and is treated as `{modern}`"
-            )));
+            ));
         }
     }
     if let ProxyKind::WireGuard(wg) = &def.kind
@@ -152,17 +125,17 @@ pub fn proxy_notes(def: &ProxyDef) -> Vec<ProxyNote> {
         .chain(cookies)
         .collect();
         if !unapplied.is_empty() {
-            out.push(ProxyNote::info(format!(
+            out.push(format!(
                 "amnezia-wg-option {} are not applied",
                 unapplied.join(", ")
-            )));
+            ));
         }
         if amnezia.random_trailers {
-            out.push(ProxyNote::info(
+            out.push(
                 "amnezia-wg-option random-trailers is applied to handshake messages only, \
                  not to transport messages"
                     .to_string(),
-            ));
+            );
         }
     }
     let remote_dns = match &def.kind {
@@ -178,10 +151,10 @@ pub fn proxy_notes(def: &ProxyDef) -> Vec<ProxyNote> {
             .map(|(index, _)| format!("dns[{index}]"))
             .collect();
         if !skipped.is_empty() && skipped.len() < dns.len() {
-            out.push(ProxyNote::info(format!(
+            out.push(format!(
                 "{} skipped: only plain UDP and TCP servers are used",
                 skipped.join(", ")
-            )));
+            ));
         }
     }
     out
@@ -199,10 +172,7 @@ mod tests {
             panic!("not a map")
         };
         match parse_proxy(&map, &Capabilities::full()).unwrap() {
-            ProxyParse::Ok(def) => proxy_notes(&def)
-                .into_iter()
-                .map(|note| note.text)
-                .collect(),
+            ProxyParse::Ok(def) => proxy_notes(&def),
             ProxyParse::Quarantined { reason, .. } => panic!("{reason}"),
         }
     }

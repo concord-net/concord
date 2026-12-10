@@ -45,22 +45,23 @@ impl NodeFactory for ProxyFactory {
     fn build_map(
         &self,
         map: &Map<String, Value>,
-        parsed: &mut dyn FnMut(&ProxyParse),
+        parsed: &mut dyn FnMut(&ProxyDef),
     ) -> Result<Built, String> {
-        let node = parse_proxy(map, &self.capabilities).map_err(|err| err.to_string())?;
-        parsed(&node);
-        match node {
+        match parse_proxy(map, &self.capabilities).map_err(|err| err.to_string())? {
             ProxyParse::Quarantined { name, kind, reason } => {
                 Ok(Built::Quarantined { name, kind, reason })
             }
-            ProxyParse::Ok(def) => match build_outbound(&def, &self.ctx) {
-                Ok(outbound) => Ok(Built::Node(outbound)),
-                Err(err) => Ok(Built::Quarantined {
-                    name: def.name.clone(),
-                    kind: def.kind.type_name().to_string(),
-                    reason: err.to_string(),
-                }),
-            },
+            ProxyParse::Ok(def) => {
+                parsed(&def);
+                match build_outbound(&def, &self.ctx) {
+                    Ok(outbound) => Ok(Built::Node(outbound)),
+                    Err(err) => Ok(Built::Quarantined {
+                        name: def.name.clone(),
+                        kind: def.kind.type_name().to_string(),
+                        reason: err.to_string(),
+                    }),
+                }
+            }
         }
     }
 }

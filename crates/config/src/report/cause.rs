@@ -1,7 +1,8 @@
-//! Every notice that can reach the `warning` level is a [`Cause`], with the platforms where
-//! doing otherwise than the profile asks changes behaviour; elsewhere it is read at `info`.
-//! A group's dialing keys and a removed `ws-path` or `ws-headers` are causes although mihomo
-//! ignores them too.
+//! Every notice that can reach the `warning` level is a [`Cause`], with the platforms where it
+//! does; elsewhere it is read at `info`. A new cause needs the core to do otherwise with the same
+//! profile than mihomo does, or something the profile declares for a feature the core has to be
+//! dropped, refused or skipped so that none of it takes effect. A key that neither mihomo nor the
+//! core reads there is noted at `info`.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Platform {
@@ -43,11 +44,10 @@ impl Default for Platform {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reach {
     All,
-    /// Not Android, where mihomo gets the TUN's addresses from the host and ignores a dialer's
-    /// interface.
+    /// Not Android, where mihomo gets the TUN's addresses from the host.
     Desktop,
     /// Desktop Linux: mihomo turns `auto-redirect` off elsewhere, and only there reads the
-    /// capture filters and sets a routing mark.
+    /// capture filters.
     Linux,
 }
 
@@ -92,11 +92,7 @@ causes! {
     GroupMembersDropped: "group_members_dropped", All;
     GroupRefused: "group_refused", All;
     GroupDefaultIgnored: "group_default_ignored", All;
-    GroupRoutingMark: "not_applied", Linux;
-    GroupInterfaceName: "not_applied", Desktop;
-    GroupDialerProxy: "not_applied", All;
     ProviderEmptied: "provider_emptied", All;
-    LegacyWsKey: "proxy_option", All;
     RuleUnknownScript: "rule_unknown_script", All;
     HostUnknownScript: "invalid_host", All;
     DnsUpstreamSkipped: "not_applied", All;
@@ -120,28 +116,7 @@ impl Cause {
                 ", so the TUN captures other traffic than the profile says"
             }
             Cause::TunDnsMode => ", so the TUN takes over the system's DNS all the same",
-            Cause::GroupRoutingMark | Cause::GroupInterfaceName | Cause::GroupDialerProxy => {
-                ", so set it on the nodes"
-            }
             _ => "",
-        }
-    }
-
-    /// The cause of an ignored `tun` key, when it moves what the TUN captures. The package and
-    /// Android user keys move it too, but there the host picks the apps.
-    pub(crate) fn of_tun_key(key: &str) -> Option<Cause> {
-        match key {
-            "inet6-address" | "loopback-address" => Some(Cause::TunAddress),
-            "auto-redirect"
-            | "route-address-set"
-            | "route-exclude-address-set"
-            | "include-uid-range"
-            | "exclude-uid-range"
-            | "exclude-src-port-range"
-            | "exclude-dst-port-range"
-            | "include-mac-address"
-            | "exclude-mac-address" => Some(Cause::TunCapture),
-            _ => None,
         }
     }
 }

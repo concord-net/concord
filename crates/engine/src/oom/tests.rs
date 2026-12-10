@@ -170,7 +170,7 @@ impl NodeFactory for SpyFactory {
     fn build_map(
         &self,
         _: &serde_json::Map<String, serde_json::Value>,
-        _: &mut dyn FnMut(&concord_config::proxy::ProxyParse),
+        _: &mut dyn FnMut(&concord_config::proxy::ProxyDef),
     ) -> Result<Built, String> {
         Err("unused".into())
     }

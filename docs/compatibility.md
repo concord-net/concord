@@ -9,15 +9,15 @@ deliberate differences, what is left out, and what is supported only in part.
 |---|---|
 | The profile is rejected, and the built-in empty config runs instead, routing everything direct | The profile is wrong: an unknown or malformed rule, an illegal field, a reference to something that does not exist |
 | The node is set aside with a warning | The node uses something Concord does not support, or its options cannot be built into a working node (a certificate that cannot be read, a malformed fingerprint pin, REALITY over `ws`). A group left empty by this, or whose selected node was set aside, refuses connections instead of falling back to another member; `empty-fallback` applies when given |
-| The key is ignored, with a warning | Ignoring it changes behaviour on the platform the profile runs on: where traffic goes, which nodes or groups work, how names resolve, what the TUN captures, whether an inbound starts, or whether a MITM rule applies |
-| The key is ignored, noted at `info` | Ignoring it changes none of that: it only means Concord reads the profile differently from mihomo or not at all |
+| The key is ignored, with a warning | On the platform the profile runs on, Concord then does otherwise than mihomo, or something declared for a feature Concord has takes no effect at all: where traffic goes, which nodes or groups work, how names resolve, what the TUN captures, whether an inbound starts, or whether a MITM rule applies |
+| The key is ignored, noted at `info` | Neither mihomo nor Concord reads it there, or ignoring it changes none of that |
 | The key is accepted with no effect and no report | It only picks how mihomo does something that Concord does its own way, such as `geodata-mode`, `geox-url.geoip`, `geodata-loader`, `geosite-matcher`, `etag-support`, `tun.stack` and the TUN's `gso-max-size`, `recvmsgx`, `sendmsgx` and `processors-per-channel` |
 
-A report entry has the level `warning` when the behaviour differs from what the profile asks for, and `info`
-otherwise. A key that would change nothing where the profile runs is `info` there, and its message does not claim a
-difference. Two kinds are warnings although mihomo ignores them too, since what they ask for does not happen: a node's
-`ws-path` or `ws-headers` that asks for something its `ws-opts` does not give, and a group's own `dialer-proxy`, its
-`interface-name` except on Android and its `routing-mark` on Linux. The other warnings are a node or group that does not
+A report entry has the level `warning` when Concord does otherwise with the profile than mihomo does, or when
+something the profile declares for a feature Concord has is dropped, refused or skipped so that none of it takes
+effect. A key that neither mihomo nor Concord reads there is `info`, such as a node's `ws-path` or `ws-headers` and a
+group's own `dialer-proxy`, `interface-name` or `routing-mark`. So is a key that would change nothing where the profile
+runs, and its message does not claim a difference. The warnings are a node or group that does not
 work or dials differently (including a group's dropped members or ignored `default-selected`, and a provider left
 empty), a DNS upstream or
 `dns.fallback` that is left out, a `dhcp://` upstream that runs as `system://`, a `hosts` entry naming no declared `dns`
@@ -41,9 +41,10 @@ reported when it fails.
 
 A key that a node's type does not have in mihomo, such as `reality-opts` on `hysteria2` or `alpn` on `socks5`, is
 ignored and noted at `info`, as is a `smux` that is not a map. A number mihomo keeps without checking its range, such as
-`mixed-port: 70000`, `dns.fake-ip-ttl: -1` or a negative `heartbeat-interval` on a node, is ignored and reported as
-`out_of_range`: a port leaves its listener closed, which is a `warning`, and any other number takes its default, which
-is `info`. A number that picks a protocol version, such as `version` on `snell`, is still refused. Settings whose loss
+`mixed-port: 70000`, `dns.fake-ip-ttl: -1` or a negative `heartbeat-interval` on a node, is ignored. A port leaves its
+listener closed, which is a `warning` with the code `out_of_range`. Any other number takes its default, which is `info`:
+the code is `proxy_option` on a node, `listener_option` on a listener and `out_of_range` elsewhere. A number that picks
+a protocol version, such as `version` on `snell`, is still refused. Settings whose loss
 would change routing or widen exposure are never ignored silently, and keys that name a server's identity
 (`fingerprint`, `certificate`, `reality-opts`) are never dropped while the node keeps working.
 
@@ -296,10 +297,10 @@ paths, fields, status codes, `Authorization: Bearer` secret and CORS. The differ
   addresses the first is used, and one that does not answer holds the connection until the system's connect timeout
   instead of handing over to the next address.
 - SSH RSA host keys. Modern servers offer ed25519; RSA client keys are supported.
-- `global-client-fingerprint`, which mihomo also removed (noted at `info`), and a node's `ws-path` and `ws-headers`, which
-  it removed in favour of `ws-opts`, so both read only `ws-opts`. The report warns when that dials with another path or
-  without a header the old key asks for, and notes the key at `info` when `ws-opts` already gives the same or the node
-  does not use `ws`.
+- `global-client-fingerprint`, which mihomo also removed, and a node's `ws-path` and `ws-headers`, which it removed in
+  favour of `ws-opts`, so both read only `ws-opts`. The report notes them at `info`; for the `ws` keys it says whether
+  `ws-opts` already gives the same, dials with another path or without a header the old key asks for, or the node does
+  not use `ws`.
 
 ## Partial Support
 

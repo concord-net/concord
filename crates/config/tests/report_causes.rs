@@ -1,6 +1,5 @@
-//! Every cause is raised by some profile, and is a warning only on the platforms where doing
-//! otherwise than that profile asks changes behaviour. The expectations are written out here,
-//! not read from the code.
+//! Every cause is raised by some profile, and is a warning only on the platforms it reaches.
+//! The expectations are written out here, not read from the code.
 
 use std::net::SocketAddr;
 
@@ -47,7 +46,7 @@ fn trigger(cause: Cause) -> (&'static str, &'static str, &'static [Platform]) {
     match cause {
         Cause::ProxyQuarantined => (
             "proxies:\n  - {name: ts, type: easytier}\n",
-            "proxies[0]",
+            "proxies.ts",
             EVERYWHERE,
         ),
         Cause::GroupMembersDropped => (
@@ -68,29 +67,9 @@ fn trigger(cause: Cause) -> (&'static str, &'static str, &'static [Platform]) {
             "proxy-groups.g",
             EVERYWHERE,
         ),
-        Cause::GroupRoutingMark => (
-            "proxy-groups:\n  - {name: g, type: select, proxies: [DIRECT], routing-mark: 7}\n",
-            "proxy-groups.g.routing-mark",
-            LINUX,
-        ),
-        Cause::GroupInterfaceName => (
-            "proxy-groups:\n  - {name: g, type: select, proxies: [DIRECT], interface-name: en0}\n",
-            "proxy-groups.g.interface-name",
-            DESKTOP,
-        ),
-        Cause::GroupDialerProxy => (
-            "proxy-groups:\n  - {name: g, type: select, proxies: [DIRECT], dialer-proxy: x}\n",
-            "proxy-groups.g.dialer-proxy",
-            EVERYWHERE,
-        ),
         Cause::ProviderEmptied => (
             "proxy-providers:\n  sub:\n    type: inline\n    override:\n      override-expr: ['.udp = true']\n",
             "proxy-providers.sub",
-            EVERYWHERE,
-        ),
-        Cause::LegacyWsKey => (
-            "proxies:\n  - {name: w, type: vmess, server: x, port: 1, uuid: u, cipher: auto, network: ws, ws-path: /x}\n",
-            "proxies[0]",
             EVERYWHERE,
         ),
         Cause::RuleUnknownScript => (
@@ -220,25 +199,41 @@ fn a_notice_claims_a_difference_only_where_there_is_one() {
         format!("{ignored}, so the TUN captures other traffic than the profile says")
     );
     assert_eq!(tun(Macos).message(), ignored);
-    let group = |platform| {
+}
+
+#[test]
+fn a_key_mihomo_ignores_too_is_info_everywhere() {
+    for key in ["routing-mark: 7", "interface-name: en0", "dialer-proxy: x"] {
         let text =
-            "proxy-groups:\n  - {name: g, type: select, proxies: [DIRECT], routing-mark: 7}\n";
-        notice(text, "not_applied", "proxy-groups.g.routing-mark", platform)
-    };
-    assert_eq!(
-        group(Linux).message(),
-        "routing-mark is ignored: a group does not dial, so set it on the nodes"
-    );
-    assert_eq!(
-        group(Android).message(),
-        "routing-mark is ignored: a group does not dial"
-    );
+            format!("proxy-groups:\n  - {{name: g, type: select, proxies: [DIRECT], {key}}}\n");
+        let name = key.split(':').next().unwrap();
+        let path = format!("proxy-groups.g.{name}");
+        assert_warns_on(&text, "not_applied", &path, NOWHERE);
+    }
+    for key in [
+        "ws-path: /x",
+        "ws-path: /x, ws-opts: {path: /y}",
+        "ws-headers: {Host: h}",
+        "ws-headers: {Host: h}, ws-opts: {headers: {Host: other}}",
+    ] {
+        assert_warns_on(&ws_node("ws", key), "proxy_option", "proxies[0]", NOWHERE);
+    }
+}
+
+fn ws_node(network: &str, keys: &str) -> String {
+    format!(
+        "proxies:\n  - {{name: w, type: vmess, server: x, port: 1, uuid: u, cipher: auto, network: {network}, {keys}}}\n"
+    )
 }
 
 #[test]
 fn a_notice_about_a_node_names_the_key_and_the_node() {
-    let (text, path, _) = trigger(Cause::LegacyWsKey);
-    let found = notice(text, "proxy_option", path, Linux);
+    let found = notice(
+        &ws_node("ws", "ws-path: /x"),
+        "proxy_option",
+        "proxies[0]",
+        Linux,
+    );
     assert_eq!(found.key(), Some("ws-path"));
     let subject = found.subject().unwrap();
     assert_eq!(
@@ -266,6 +261,18 @@ fn an_ignored_key_is_named_at_info_too() {
 }
 
 #[test]
+fn a_note_on_the_default_tuic_listener_is_about_it() {
+    let found = notice(
+        "tuic-server: {enable: true, listen: '127.0.0.1:7900', \
+         users: {9d0cb9d0-964f-4ef6-897d-6c6b3ccf9e68: pw}, cwnd: 4294967296}\n",
+        "listener_option",
+        "tuic-server.cwnd",
+        Linux,
+    );
+    assert_eq!(about(&found), ("listener", "DEFAULT-TUIC"));
+}
+
+#[test]
 fn a_node_set_aside_for_its_dialer_is_named() {
     let found = notice(
         "proxies:\n  - {name: ts, type: easytier}\n  \
@@ -287,7 +294,7 @@ fn a_notice_about_a_listener_option_names_the_listener() {
 }
 
 #[test]
-fn a_removed_ws_key_warns_only_when_ws_opts_does_not_give_what_it_asks_for() {
+fn a_removed_ws_key_says_what_is_in_effect_in_its_place() {
     const SAME_PATH: &str = ", and the path in effect is the same";
     const NO_PATH: &str = " and ws-opts.path is not set, so the path is /";
     const OTHER_PATH: &str = ", and ws-opts.path takes effect and differs";
@@ -299,87 +306,67 @@ fn a_removed_ws_key_warns_only_when_ws_opts_does_not_give_what_it_asks_for() {
         (
             "ws",
             "ws-path: /s3cr3t, ws-opts: {path: /s3cr3t}",
-            Level::Info,
             SAME_PATH,
         ),
-        (
-            "ws",
-            "ws-path: s3cr3t, ws-opts: {path: /s3cr3t}",
-            Level::Info,
-            SAME_PATH,
-        ),
-        ("ws", "ws-path: /", Level::Info, SAME_PATH),
+        ("ws", "ws-path: s3cr3t, ws-opts: {path: /s3cr3t}", SAME_PATH),
+        ("ws", "ws-path: /", SAME_PATH),
         (
             "httpupgrade",
             "ws-path: /s3cr3t, ws-opts: {path: /s3cr3t}",
-            Level::Info,
             SAME_PATH,
         ),
-        ("ws", "ws-path: /s3cr3t", Level::Warning, NO_PATH),
-        ("httpupgrade", "ws-path: /s3cr3t", Level::Warning, NO_PATH),
+        ("ws", "ws-path: /s3cr3t", NO_PATH),
+        ("httpupgrade", "ws-path: /s3cr3t", NO_PATH),
         (
             "ws",
             "ws-path: /s3cr3t, ws-opts: {path: /other}",
-            Level::Warning,
             OTHER_PATH,
         ),
         (
             "ws",
             "ws-path: [/s3cr3t], ws-opts: {path: /s3cr3t}",
-            Level::Warning,
             OTHER_PATH,
         ),
-        ("tcp", "ws-path: /s3cr3t", Level::Info, NOT_WS),
+        ("tcp", "ws-path: /s3cr3t", NOT_WS),
         (
             "ws",
             "ws-headers: {Host: s3cr3t}, ws-opts: {headers: {Host: s3cr3t}}",
-            Level::Info,
             SAME_HEADERS,
         ),
         (
             "ws",
             "ws-headers: {host: s3cr3t}, ws-opts: {headers: {Host: s3cr3t, A: b}}",
-            Level::Info,
             SAME_HEADERS,
         ),
         (
             "ws",
             "ws-headers: {Host: s3cr3t}, ws-opts: {path: /p}",
-            Level::Warning,
             NO_HEADERS,
         ),
         (
             "ws",
             "ws-headers: {Host: s3cr3t}, ws-opts: {headers: {Host: other}}",
-            Level::Warning,
             OTHER_HEADERS,
         ),
         (
             "ws",
             "ws-headers: {Host: s3cr3t, A: b}, ws-opts: {headers: {Host: s3cr3t}}",
-            Level::Warning,
             OTHER_HEADERS,
         ),
         (
             "ws",
             "ws-headers: 'Host: s3cr3t', ws-opts: {headers: {Host: s3cr3t}}",
-            Level::Warning,
             OTHER_HEADERS,
         ),
-        ("tcp", "ws-headers: {Host: s3cr3t}", Level::Info, NOT_WS),
+        ("tcp", "ws-headers: {Host: s3cr3t}", NOT_WS),
     ];
-    for (network, keys, level, tail) in cases {
-        let text = format!(
-            "proxies:\n  - {{name: w, type: vmess, server: x, port: 1, uuid: u, cipher: auto, network: {network}, {keys}}}\n"
-        );
+    for (network, keys, tail) in cases {
+        let text = ws_node(network, keys);
         let key = keys.split(':').next().unwrap();
         let found = notice(&text, "proxy_option", "proxies[0]", Linux);
         assert_eq!(
-            (found.level(), found.message()),
-            (
-                level,
-                format!("w: {key} is ignored: it was removed{tail}").as_str()
-            ),
+            found.message(),
+            format!("w: {key} is ignored: it was removed{tail}"),
             "{network} {keys}"
         );
     }

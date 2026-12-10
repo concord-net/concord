@@ -44,7 +44,7 @@ fn what_changes_where_traffic_goes_or_which_nodes_work_is_a_warning() {
          - {{name: dflt, type: select, proxies: [a, ts], default-selected: ts}}\n"
     );
     for (code, path) in [
-        ("proxy_quarantined", "proxies[1]"),
+        ("proxy_quarantined", "proxies.ts"),
         ("group_members_dropped", "proxy-groups.mixed"),
         ("group_refused", "proxy-groups.only"),
         ("group_default_ignored", "proxy-groups.dflt"),
@@ -197,23 +197,18 @@ fn what_changes_no_behaviour_is_info() {
 }
 
 #[test]
-fn an_ignored_key_that_makes_a_node_or_group_behave_differently_is_a_warning() {
+fn a_node_or_group_key_mihomo_ignores_too_is_info() {
     let ws = "proxies:\n  - {name: w, type: vmess, server: x, port: 1, uuid: u, cipher: auto, network: ws, ws-path: /x}\n";
-    assert_reported(ws, Level::Warning, "proxy_option", "proxies[0]");
+    assert_reported(ws, Level::Info, "proxy_option", "proxies[0]");
     let headers = "proxy-providers:\n  p:\n    type: inline\n    payload:\n      - {name: w, type: vmess, server: x, port: 1, uuid: u, cipher: auto, network: ws, ws-headers: {Host: h}}\n";
-    assert_reported(
-        headers,
-        Level::Warning,
-        "proxy_option",
-        "proxy-providers.p[0]",
-    );
+    assert_reported(headers, Level::Info, "proxy_option", "proxy-providers.p[0]");
     for key in ["routing-mark: 7", "interface-name: en0", "dialer-proxy: x"] {
         let text =
             format!("proxy-groups:\n  - {{name: g, type: select, proxies: [DIRECT], {key}}}\n");
         let name = key.split(':').next().unwrap();
         assert_reported(
             &text,
-            Level::Warning,
+            Level::Info,
             "not_applied",
             &format!("proxy-groups.g.{name}"),
         );
@@ -283,7 +278,7 @@ fn an_entry_hosts_skips_and_a_default_listener_option_are_info() {
     assert_reported(
         "tuic-server: {enable: true, listen: \"127.0.0.1:7900\", users: {9d0cb9d0-964f-4ef6-897d-6c6b3ccf9e68: pw}, cwnd: 4294967296}\n",
         Level::Info,
-        "out_of_range",
+        "listener_option",
         "tuic-server.cwnd",
     );
 }

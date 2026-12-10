@@ -127,22 +127,25 @@ pub(crate) fn items_from_maps(
     let mut items = Vec::with_capacity(selected.len());
     let mut report = LoadReport::default();
     for (index, map) in selected.iter().enumerate() {
-        match factory
-            .build_map(map, &mut |parsed| {
-                report.provider_node(provider, index, parsed);
+        let built = factory
+            .build_map(map, &mut |def| {
+                report.provider_node_options(provider, index, def);
             })
-            .map_err(|err| format!("proxy {index} error: {err}"))?
-        {
+            .map_err(|err| format!("proxy {index} error: {err}"))?;
+        match built {
             Built::Node(outbound) => items.push(Item::Live(Node::Leaf(Leaf::new(
                 outbound,
                 Some(provider.clone()),
             )))),
-            Built::Quarantined { name, kind, reason } => items.push(Item::Ghost(Arc::new(Ghost {
-                name: Arc::from(name),
-                kind: Arc::from(kind),
-                reason: Arc::from(reason),
-                provider: Some(provider.clone()),
-            }))),
+            Built::Quarantined { name, kind, reason } => {
+                report.quarantined_node(Some((provider, index)), &name, &reason);
+                items.push(Item::Ghost(Arc::new(Ghost {
+                    name: Arc::from(name),
+                    kind: Arc::from(kind),
+                    reason: Arc::from(reason),
+                    provider: Some(provider.clone()),
+                })));
+            }
         }
     }
     Ok(Content { items, report })

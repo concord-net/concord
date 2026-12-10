@@ -131,7 +131,10 @@ pub fn from_general(
                 report.warn(Cause::ListenerSkipped, "tuic-server", err.to_string());
             }
         }
-        report.report_ignored("", &f.take_ignored());
+        let about = Some((SubjectKind::Listener, DEFAULT_TUIC));
+        for note in f.take_ignored() {
+            report.add(Notice::ignored(&note, note.key.clone(), about));
+        }
     }
     for def in &mut defs.listeners {
         if let Some(key) = def.default_of
@@ -142,6 +145,8 @@ pub fn from_general(
     }
     Ok(defs)
 }
+
+const DEFAULT_TUIC: &str = "DEFAULT-TUIC";
 
 /// The top-level `tuic-server` (`config/config.go:334-347`), which has no client-auth,
 /// `bbr-profile` or `mux-option`, and which mihomo opens as
@@ -167,7 +172,7 @@ fn default_tuic(f: &mut Fields<'_>) -> Result<Option<ListenerDef>> {
     };
     let server = tuic_server(f, tls, String::new(), MuxServer::default())?;
     Ok(Some(ListenerDef {
-        name: "DEFAULT-TUIC".to_owned(),
+        name: DEFAULT_TUIC.to_owned(),
         binds: Binds::Addrs(addrs),
         rule: None,
         proxy: None,
@@ -201,16 +206,9 @@ pub fn read(
                         def.name
                     )));
                 }
-                for note in ignored {
-                    let kind = match note.kind {
-                        Kind::Info(_) => Kind::Info("listener_option"),
-                        warn => warn,
-                    };
-                    report.add(
-                        Notice::new(kind, path.clone(), note.to_string())
-                            .key(&note.key)
-                            .subject(SubjectKind::Listener, def.name.clone()),
-                    );
+                let about = Some((SubjectKind::Listener, def.name.as_str()));
+                for note in &ignored {
+                    report.add(Notice::ignored(note, path.clone(), about));
                 }
                 if privileged_port::close_binds(&mut def.binds, platform) {
                     report.add(

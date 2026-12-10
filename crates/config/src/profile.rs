@@ -222,15 +222,18 @@ fn parse_provider_proxies(
             );
             let parsed =
                 parse_proxy(mapping, &options.capabilities).map_err(|err| err.prefixed(&prefix))?;
-            report.provider_node(&provider.name, index, &parsed);
-            if let ProxyParse::Quarantined { name, kind, reason } = parsed {
-                quarantined.push(Quarantined {
-                    index: Some(index),
-                    provider: Some(provider.name.clone()),
-                    name,
-                    kind,
-                    reason,
-                });
+            match parsed {
+                ProxyParse::Ok(def) => report.provider_node_options(&provider.name, index, &def),
+                ProxyParse::Quarantined { name, kind, reason } => {
+                    report.quarantined_node(Some((&provider.name, index)), &name, &reason);
+                    quarantined.push(Quarantined {
+                        index: Some(index),
+                        provider: Some(provider.name.clone()),
+                        name,
+                        kind,
+                        reason,
+                    });
+                }
             }
         }
     }
@@ -238,36 +241,46 @@ fn parse_provider_proxies(
 }
 
 fn node_notices(def: &ProxyDef, path: &str) -> impl Iterator<Item = Notice> {
-    proxy_notes(def).into_iter().map(move |note| {
-        let notice =
-            Notice::new(note.kind, path, note.text).subject(SubjectKind::Node, def.name.clone());
-        match note.key {
-            Some(key) => notice.key(key),
-            None => notice,
-        }
-    })
+    let (subject, name) = (SubjectKind::Node, def.name.as_str());
+    let ignored = def
+        .ignored
+        .iter()
+        .map(move |note| Notice::ignored(note, path, Some((subject, name))));
+    let said = proxy_notes(def).into_iter().map(move |text| {
+        Notice::new(Kind::Info(subject.option_code()), path, text).subject(subject, name)
+    });
+    ignored.chain(said)
 }
 
 fn report_proxy_notes(report: &mut LoadReport, def: &ProxyDef, path: &str) {
     node_notices(def, path).for_each(|notice| report.add(notice));
 }
 
-impl LoadReport {
-    pub fn provider_node(&mut self, provider: &str, index: usize, parsed: &ProxyParse) {
-        let path = format!("proxy-providers.{provider}[{index}]");
-        match parsed {
-            ProxyParse::Ok(def) => {
-                node_notices(def, &path).for_each(|notice| self.add_provider_node(notice));
-            }
-            ProxyParse::Quarantined { name, reason, .. } => {
-                self.add_provider_node(quarantine_notice(path, name, reason));
-            }
-        }
-    }
+fn provider_node_path(provider: &str, index: usize) -> String {
+    format!("proxy-providers.{provider}[{index}]")
 }
 
-fn quarantine_notice(path: String, name: &str, reason: &str) -> Notice {
-    Notice::new(Kind::Warn(Cause::ProxyQuarantined), path, reason).subject(SubjectKind::Node, name)
+impl LoadReport {
+    /// What the options of the node a proxy provider holds at `index` say.
+    pub fn provider_node_options(&mut self, provider: &str, index: usize, def: &ProxyDef) {
+        let path = provider_node_path(provider, index);
+        node_notices(def, &path).for_each(|notice| self.add_provider_node(notice));
+    }
+
+    /// A node this core does not run: one of `proxies`, or the one a proxy provider holds at an
+    /// index.
+    pub fn quarantined_node(&mut self, provided: Option<(&str, usize)>, name: &str, reason: &str) {
+        let path = match provided {
+            Some((provider, index)) => provider_node_path(provider, index),
+            None => format!("proxies.{name}"),
+        };
+        let notice = Notice::new(Kind::Warn(Cause::ProxyQuarantined), path, reason)
+            .subject(SubjectKind::Node, name);
+        match provided {
+            Some(_) => self.add_provider_node(notice),
+            None => self.add(notice),
+        }
+    }
 }
 
 fn quarantine_dependents(
@@ -284,8 +297,7 @@ fn quarantine_dependents(
             "dialer-proxy '{}' is not supported by this core",
             def.common.dialer_proxy
         );
-        let path = format!("proxies.{}", def.name);
-        report.add(quarantine_notice(path, &def.name, &reason));
+        report.quarantined_node(None, &def.name, &reason);
         names.known.remove(&def.name);
         names.quarantined.insert(def.name.clone());
         quarantined.push(Quarantined {
@@ -553,8 +565,7 @@ pub fn load_raw(mut raw: RawConfig, options: &LoadOptions) -> Result<Profile> {
                 proxies.push(*def);
             }
             ProxyParse::Quarantined { name, kind, reason } => {
-                let at = format!("proxies[{index}]");
-                report.add(quarantine_notice(at, &name, &reason));
+                report.quarantined_node(None, &name, &reason);
                 names.quarantined.insert(name.clone());
                 quarantined.push(Quarantined {
                     index: Some(index),
@@ -1105,33 +1116,28 @@ proxy-groups:
     }
 
     #[test]
-    fn a_dialing_key_on_a_group_is_ignored_with_a_warning() {
-        let linux = LoadOptions {
-            platform: Platform::Linux,
-            ..LoadOptions::default()
-        };
-        let profile = load_str(
+    fn a_dialing_key_on_a_group_is_reported_as_ignored() {
+        let profile = load_text(
             "proxy-groups:\n  - {name: g, type: select, proxies: [DIRECT], routing-mark: 7, dialer-proxy: x, interface-name: ''}\n",
-            &linux,
         )
         .unwrap();
         let reported = profile.warnings();
-        let warned: Vec<(&str, &str, &str)> = reported
+        let noted: Vec<(&str, &str, &str)> = reported
             .iter()
             .map(|w| (w.code(), w.path(), w.message()))
             .collect();
         assert_eq!(
-            warned,
+            noted,
             [
                 (
                     "not_applied",
                     "proxy-groups.g.routing-mark",
-                    "routing-mark is ignored: a group does not dial, so set it on the nodes"
+                    "routing-mark is ignored: a group does not dial"
                 ),
                 (
                     "not_applied",
                     "proxy-groups.g.dialer-proxy",
-                    "dialer-proxy is ignored: a group does not dial, so set it on the nodes"
+                    "dialer-proxy is ignored: a group does not dial"
                 ),
             ]
         );

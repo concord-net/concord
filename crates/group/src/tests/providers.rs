@@ -1035,7 +1035,7 @@ impl NodeFactory for PauseFactory {
     fn build_map(
         &self,
         map: &serde_json::Map<String, serde_json::Value>,
-        parsed: &mut dyn FnMut(&concord_config::proxy::ProxyParse),
+        parsed: &mut dyn FnMut(&concord_config::proxy::ProxyDef),
     ) -> Result<Built, String> {
         if map.get("name").and_then(serde_json::Value::as_str) == Some(self.pause_name) {
             self.entered.notify_one();

@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use concord_common::{DialEnv, EventSink, NodeDialer, Outbound, Tasks};
-use concord_config::proxy::{ProxyDef, ProxyParse};
+use concord_config::proxy::ProxyDef;
 use concord_platform::HomeDir;
 use concord_tls::TrustStore;
 use serde_json::{Map, Value};
@@ -60,12 +60,12 @@ pub trait NodeFactory: Send + Sync {
 
     fn build_def(&self, def: &ProxyDef) -> Result<Arc<dyn Outbound>, BuildFailure>;
 
-    /// A mapping out of a provider, which may be a type this core drops. `parsed` sees it as the
-    /// config crate read it.
+    /// A mapping out of a provider, which may be a type this core drops. `parsed` sees the
+    /// definition when the config crate reads one.
     fn build_map(
         &self,
         map: &Map<String, Value>,
-        parsed: &mut dyn FnMut(&ProxyParse),
+        parsed: &mut dyn FnMut(&ProxyDef),
     ) -> Result<Built, String>;
 }
 

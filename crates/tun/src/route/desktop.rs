@@ -152,10 +152,17 @@ mod manager {
         }
     }
 
-    fn route_of(spec: &RouteSpec) -> Route {
+    pub(super) fn route_of(spec: &RouteSpec) -> Route {
         let mut route = Route::new(spec.dest.addr(), spec.dest.len()).with_if_index(spec.if_index);
         if let Some(gateway) = spec.gateway {
             route = route.with_gateway(gateway);
+        }
+        // Windows ranks a route by its metric plus its interface's, and gives one added
+        // without a metric a high enough one to lose to a physical interface's default
+        // route. sing-tun adds each with 0 (`tun_windows.go:205`, `:736`).
+        #[cfg(windows)]
+        {
+            route = route.with_metric(0);
         }
         route
     }
@@ -347,6 +354,30 @@ mod tests {
         assert!(taken.is_err(), "another interface took the prefix over");
         let gone = manager::still_ours(&[at(8, 14, true), at(9, 14, false)], &ours);
         assert!(!gone.unwrap(), "a route already gone is not a failure");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_adds_every_route_with_metric_zero() {
+        let mut o = options();
+        o.inet6_address = vec![Prefix::parse("fdfe:dcba:9876::1/126").unwrap()];
+        o.route_exclude_address = vec![
+            Prefix::parse("10.0.0.0/8").unwrap(),
+            Prefix::parse("fc00::/7").unwrap(),
+        ];
+        let routes: Vec<_> = plan_desktop(Os::Windows, &o, &iface())
+            .steps
+            .iter()
+            .filter_map(|step| match step {
+                Step::Route(spec) => Some(manager::route_of(spec)),
+                _ => None,
+            })
+            .collect();
+        assert!(routes.iter().any(|route| route.destination().is_ipv4()));
+        assert!(routes.iter().any(|route| route.destination().is_ipv6()));
+        for route in &routes {
+            assert_eq!(route.metric(), Some(0), "{route}");
+        }
     }
 
     #[test]

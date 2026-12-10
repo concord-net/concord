@@ -319,6 +319,16 @@ Concord already takes these from the references; keep them unless the reference 
   `an_empty_last_fragment_does_not_cut_the_datagram_short` and `an_empty_fragment_still_gives_its_header` hold
   it.
 
+- [language-neutral] **Windows TUN route metric** follows sing-tun `611d83b7`: with `auto-route` both families'
+  interface metric is 0 (`tun_windows.go:145-148`, `:164-167`) and so is every route's (`:205`, `:736`), since
+  Windows ranks a route by the sum. Neither it nor mihomo adds a route for the fake-ip range. The device takes the
+  range's first address with a /30 prefix (mihomo `3c0d10a5` `config/config.go:1688-1692`,
+  `crates/engine/src/tun.rs` (`inet4_of`)), so the rest of the range goes by the default route
+  (`tun_rules.go:135`), which the metrics give to the TUN. That needs `route-address` unset and the range not in
+  `route-exclude-address`; a profile that leaves the range out of the TUN's routes sends it elsewhere, as in
+  sing-tun (`:113-121`, `:144-159`). `windows_adds_every_route_with_metric_zero` holds the routes and
+  `the_device_address_comes_from_the_fake_ip_range` the address.
+
 - [language-neutral] **TUN interface addresses** follow sing-tun `611d83b7`: every prefix of each family goes on the
   interface, one at a time on Linux and macOS (`tun_linux.go:181-194`, `tun_darwin.go:269`, `:305`) and as one list
   on Windows (`tun_windows.go:91`, `:112`). `every_prefix_is_on_the_interface_and_its_dns_address_hijacked` holds it on

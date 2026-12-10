@@ -10,6 +10,7 @@ use crate::filter;
 use crate::lenient::{Fields, Ignored};
 use crate::net::parse_unsigned_ranges;
 use crate::proxy::ProxyDef;
+use crate::report::Cause;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GroupKind {
@@ -292,8 +293,12 @@ pub fn parse_group(map: &Map) -> Result<GroupDef> {
         "" => "*".to_string(),
         text => text.to_string(),
     };
-    for key in ["routing-mark", "interface-name", "dialer-proxy"] {
-        f.ignore_with_warning(key, "a group does not dial, so set it on the nodes");
+    for (key, cause) in [
+        ("routing-mark", Cause::GroupRoutingMark),
+        ("interface-name", Cause::GroupInterfaceName),
+        ("dialer-proxy", Cause::GroupDialerProxy),
+    ] {
+        f.ignore_with_warning(cause, key, "a group does not dial");
     }
     def.ignored = f.take_ignored();
     Ok(def)
@@ -397,6 +402,7 @@ pub fn find_group_cycle(groups: &[GroupDef]) -> Option<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::report::Kind;
     use serde_json::json;
 
     fn group(value: serde_json::Value) -> Result<GroupDef> {
@@ -530,7 +536,7 @@ mod tests {
         assert!(
             def.ignored
                 .iter()
-                .all(|w| w.code == "not_applied" && w.key == "policy-priority")
+                .all(|w| w.kind == Kind::Info("not_applied") && w.key == "policy-priority")
         );
     }
 

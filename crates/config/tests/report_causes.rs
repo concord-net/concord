@@ -1,0 +1,380 @@
+//! Every cause is raised by some profile, and is a warning only on the platforms where doing
+//! otherwise than that profile asks changes behaviour. The expectations are written out here,
+//! not read from the code.
+
+use concord_config::{Cause, Level, LoadOptions, Platform, Warning, load_str};
+
+use Platform::{Android, Linux, Macos, Windows};
+
+const EVERYWHERE: &[Platform] = &[Linux, Android, Macos, Windows];
+const DESKTOP: &[Platform] = &[Linux, Macos, Windows];
+const LINUX: &[Platform] = &[Linux];
+const NOWHERE: &[Platform] = &[];
+
+fn notice(text: &str, code: &str, path: &str, platform: Platform) -> Warning {
+    let options = LoadOptions {
+        platform,
+        ..LoadOptions::default()
+    };
+    let reported = load_str(text, &options).unwrap().warnings();
+    let found = reported
+        .iter()
+        .find(|warning| warning.code() == code && warning.path() == path);
+    found
+        .unwrap_or_else(|| panic!("no {code} at {path} in {reported:?}\n{text}"))
+        .clone()
+}
+
+fn assert_warns_on(text: &str, code: &str, path: &str, platforms: &[Platform]) {
+    for platform in Platform::ALL {
+        let expected = if platforms.contains(&platform) {
+            Level::Warning
+        } else {
+            Level::Info
+        };
+        let found = notice(text, code, path, platform);
+        assert_eq!(found.level(), expected, "{path} on {platform:?}\n{text}");
+    }
+}
+
+fn trigger(cause: Cause) -> (&'static str, &'static str, &'static [Platform]) {
+    match cause {
+        Cause::ProxyQuarantined => (
+            "proxies:\n  - {name: ts, type: easytier}\n",
+            "proxies[0]",
+            EVERYWHERE,
+        ),
+        Cause::GroupMembersDropped => (
+            "proxies:\n  - {name: ts, type: easytier}\n\
+             proxy-groups:\n  - {name: g, type: select, proxies: [DIRECT, ts]}\n",
+            "proxy-groups.g",
+            EVERYWHERE,
+        ),
+        Cause::GroupRefused => (
+            "proxies:\n  - {name: ts, type: easytier}\n\
+             proxy-groups:\n  - {name: g, type: select, proxies: [ts]}\n",
+            "proxy-groups.g",
+            EVERYWHERE,
+        ),
+        Cause::GroupDefaultIgnored => (
+            "proxies:\n  - {name: ts, type: easytier}\n\
+             proxy-groups:\n  - {name: g, type: select, proxies: [DIRECT, ts], default-selected: ts}\n",
+            "proxy-groups.g",
+            EVERYWHERE,
+        ),
+        Cause::GroupRoutingMark => (
+            "proxy-groups:\n  - {name: g, type: select, proxies: [DIRECT], routing-mark: 7}\n",
+            "proxy-groups.g.routing-mark",
+            LINUX,
+        ),
+        Cause::GroupInterfaceName => (
+            "proxy-groups:\n  - {name: g, type: select, proxies: [DIRECT], interface-name: en0}\n",
+            "proxy-groups.g.interface-name",
+            DESKTOP,
+        ),
+        Cause::GroupDialerProxy => (
+            "proxy-groups:\n  - {name: g, type: select, proxies: [DIRECT], dialer-proxy: x}\n",
+            "proxy-groups.g.dialer-proxy",
+            EVERYWHERE,
+        ),
+        Cause::ProviderEmptied => (
+            "proxy-providers:\n  sub:\n    type: inline\n    override:\n      override-expr: ['.udp = true']\n",
+            "proxy-providers.sub",
+            EVERYWHERE,
+        ),
+        Cause::LegacyWsKey => (
+            "proxies:\n  - {name: w, type: vmess, server: x, port: 1, uuid: u, cipher: auto, network: ws, ws-path: /x}\n",
+            "proxies[0]",
+            EVERYWHERE,
+        ),
+        Cause::RuleUnknownScript => (
+            "rules:\n  - SCRIPT,gone,DIRECT\n  - MATCH,DIRECT\n",
+            "rules[0]",
+            EVERYWHERE,
+        ),
+        Cause::HostUnknownScript => (
+            "hosts:\n  a.test: script:nope\n",
+            "hosts.a.test",
+            EVERYWHERE,
+        ),
+        Cause::DnsUpstreamSkipped => (
+            "dns:\n  nameserver: ['et://node', 8.8.8.8]\n",
+            "dns.nameserver[0]",
+            EVERYWHERE,
+        ),
+        Cause::DnsFallbackDropped => (
+            "dns:\n  nameserver: ['et://node']\n  fallback: [8.8.8.8]\n",
+            "dns.fallback",
+            EVERYWHERE,
+        ),
+        Cause::DhcpAsSystem => (
+            "dns:\n  enable: true\n  nameserver: ['dhcp://en0']\n",
+            "dns.nameserver",
+            EVERYWHERE,
+        ),
+        Cause::ListenerSkipped => ("ss-config: \"not a url\"\n", "ss-config", EVERYWHERE),
+        Cause::ListenerWithoutTls => (
+            "listeners:\n  - {name: in, type: http, port: 7000, certificate: cert.pem}\n",
+            "listeners[0]",
+            EVERYWHERE,
+        ),
+        Cause::PortOutOfRange => ("mixed-port: 70000\n", "mixed-port", EVERYWHERE),
+        Cause::MitmSection => ("mitm: {enable: true, hostname: 5}\n", "mitm", EVERYWHERE),
+        Cause::MitmLine => (
+            "mitm:\n  enable: true\n  hostname:\n    - a.test, bad host\n",
+            "mitm.hostname[0]",
+            EVERYWHERE,
+        ),
+        Cause::TunAddress => (
+            "tun:\n  inet6-address: ['fdfe::1/126']\n",
+            "tun.inet6-address",
+            DESKTOP,
+        ),
+        Cause::TunCapture => ("tun:\n  auto-redirect: true\n", "tun.auto-redirect", LINUX),
+        Cause::TunDnsMode => ("tun:\n  dns-mode: disabled\n", "tun.dns-mode", DESKTOP),
+    }
+}
+
+#[test]
+fn every_cause_warns_only_where_mihomo_does_what_was_asked() {
+    for &cause in Cause::ALL {
+        let (text, path, platforms) = trigger(cause);
+        assert_warns_on(text, cause.code(), path, platforms);
+    }
+}
+
+#[test]
+fn each_tun_key_warns_where_mihomo_reads_it() {
+    let table: [(&[Platform], &[&str]); 3] = [
+        (DESKTOP, &["inet6-address", "loopback-address"]),
+        (
+            LINUX,
+            &[
+                "auto-redirect",
+                "route-address-set",
+                "route-exclude-address-set",
+                "include-uid-range",
+                "exclude-uid-range",
+                "exclude-src-port-range",
+                "exclude-dst-port-range",
+                "include-mac-address",
+                "exclude-mac-address",
+            ],
+        ),
+        (
+            NOWHERE,
+            &[
+                "include-package",
+                "exclude-package",
+                "include-android-user",
+                "auto-redirect-input-mark",
+                "iproute2-table-index",
+            ],
+        ),
+    ];
+    for (platforms, keys) in table {
+        for key in keys {
+            assert_warns_on(
+                &format!("tun:\n  {key}: true\n"),
+                "unsupported_key",
+                &format!("tun.{key}"),
+                platforms,
+            );
+        }
+    }
+}
+
+#[test]
+fn dns_mode_warns_only_when_it_asks_for_the_resolver_to_be_left_alone() {
+    for (tun, platforms) in [
+        ("dns-mode: disabled, auto-route: true", DESKTOP),
+        ("dns-mode: disabled, auto-route: false", NOWHERE),
+        ("dns-mode: hijack", NOWHERE),
+        ("dns-mode: native", NOWHERE),
+    ] {
+        let text = format!("tun: {{{tun}}}\n");
+        assert_warns_on(&text, "unsupported_key", "tun.dns-mode", platforms);
+    }
+    let reported = load_str("tun: {dns-mode: disabled}\n", &LoadOptions::default())
+        .unwrap()
+        .warnings();
+    let about_it = reported.iter().filter(|w| w.path() == "tun.dns-mode");
+    assert_eq!(about_it.count(), 1, "{reported:?}");
+}
+
+#[test]
+fn a_notice_claims_a_difference_only_where_there_is_one() {
+    let tun = |platform| {
+        let text = "tun:\n  exclude-uid-range: ['1:2']\n";
+        notice(text, "unsupported_key", "tun.exclude-uid-range", platform)
+    };
+    let ignored = "key is not supported by this core and is ignored";
+    assert_eq!(
+        tun(Linux).message(),
+        format!("{ignored}, so the TUN captures other traffic than the profile says")
+    );
+    assert_eq!(tun(Macos).message(), ignored);
+    let group = |platform| {
+        let text =
+            "proxy-groups:\n  - {name: g, type: select, proxies: [DIRECT], routing-mark: 7}\n";
+        notice(text, "not_applied", "proxy-groups.g.routing-mark", platform)
+    };
+    assert_eq!(
+        group(Linux).message(),
+        "routing-mark is ignored: a group does not dial, so set it on the nodes"
+    );
+    assert_eq!(
+        group(Android).message(),
+        "routing-mark is ignored: a group does not dial"
+    );
+}
+
+#[test]
+fn a_notice_about_a_node_names_the_key_and_the_node() {
+    let (text, path, _) = trigger(Cause::LegacyWsKey);
+    let found = notice(text, "proxy_option", path, Linux);
+    assert_eq!(found.key(), Some("ws-path"));
+    let subject = found.subject().unwrap();
+    assert_eq!(
+        (subject.kind.as_str(), subject.name.as_str()),
+        ("node", "w")
+    );
+    assert!(found.message().starts_with("w: "), "{}", found.message());
+}
+
+fn about(warning: &Warning) -> (&str, &str) {
+    let subject = warning.subject().unwrap();
+    (subject.kind.as_str(), subject.name.as_str())
+}
+
+#[test]
+fn an_ignored_key_is_named_at_info_too() {
+    let found = notice(
+        "tun: {include-package: [a]}\n",
+        "unsupported_key",
+        "tun.include-package",
+        Linux,
+    );
+    assert_eq!(found.level(), Level::Info);
+    assert_eq!(found.key(), Some("tun.include-package"));
+}
+
+#[test]
+fn a_node_set_aside_for_its_dialer_is_named() {
+    let found = notice(
+        "proxies:\n  - {name: ts, type: easytier}\n  \
+         - {name: b, type: socks5, server: 127.0.0.1, port: 1, dialer-proxy: ts}\n",
+        "proxy_quarantined",
+        "proxies.b",
+        Linux,
+    );
+    assert_eq!(about(&found), ("node", "b"));
+}
+
+#[test]
+fn a_notice_about_a_listener_option_names_the_listener() {
+    let (text, path, _) = trigger(Cause::ListenerWithoutTls);
+    let found = notice(text, "listener_option", path, Linux);
+    assert_eq!(about(&found), ("listener", "in"));
+    assert!(found.key().is_some());
+    assert!(found.message().starts_with("in: "), "{}", found.message());
+}
+
+#[test]
+fn a_removed_ws_key_warns_only_when_ws_opts_does_not_give_what_it_asks_for() {
+    const SAME_PATH: &str = ", and the path in effect is the same";
+    const NO_PATH: &str = " and ws-opts.path is not set, so the path is /";
+    const OTHER_PATH: &str = ", and ws-opts.path takes effect and differs";
+    const SAME_HEADERS: &str = ", and ws-opts.headers has all of it";
+    const NO_HEADERS: &str = " and ws-opts.headers is not set";
+    const OTHER_HEADERS: &str = ", and ws-opts.headers takes effect and differs";
+    const NOT_WS: &str = ", and the node does not use ws";
+    let cases = [
+        (
+            "ws",
+            "ws-path: /s3cr3t, ws-opts: {path: /s3cr3t}",
+            Level::Info,
+            SAME_PATH,
+        ),
+        (
+            "ws",
+            "ws-path: s3cr3t, ws-opts: {path: /s3cr3t}",
+            Level::Info,
+            SAME_PATH,
+        ),
+        ("ws", "ws-path: /", Level::Info, SAME_PATH),
+        (
+            "httpupgrade",
+            "ws-path: /s3cr3t, ws-opts: {path: /s3cr3t}",
+            Level::Info,
+            SAME_PATH,
+        ),
+        ("ws", "ws-path: /s3cr3t", Level::Warning, NO_PATH),
+        ("httpupgrade", "ws-path: /s3cr3t", Level::Warning, NO_PATH),
+        (
+            "ws",
+            "ws-path: /s3cr3t, ws-opts: {path: /other}",
+            Level::Warning,
+            OTHER_PATH,
+        ),
+        (
+            "ws",
+            "ws-path: [/s3cr3t], ws-opts: {path: /s3cr3t}",
+            Level::Warning,
+            OTHER_PATH,
+        ),
+        ("tcp", "ws-path: /s3cr3t", Level::Info, NOT_WS),
+        (
+            "ws",
+            "ws-headers: {Host: s3cr3t}, ws-opts: {headers: {Host: s3cr3t}}",
+            Level::Info,
+            SAME_HEADERS,
+        ),
+        (
+            "ws",
+            "ws-headers: {host: s3cr3t}, ws-opts: {headers: {Host: s3cr3t, A: b}}",
+            Level::Info,
+            SAME_HEADERS,
+        ),
+        (
+            "ws",
+            "ws-headers: {Host: s3cr3t}, ws-opts: {path: /p}",
+            Level::Warning,
+            NO_HEADERS,
+        ),
+        (
+            "ws",
+            "ws-headers: {Host: s3cr3t}, ws-opts: {headers: {Host: other}}",
+            Level::Warning,
+            OTHER_HEADERS,
+        ),
+        (
+            "ws",
+            "ws-headers: {Host: s3cr3t, A: b}, ws-opts: {headers: {Host: s3cr3t}}",
+            Level::Warning,
+            OTHER_HEADERS,
+        ),
+        (
+            "ws",
+            "ws-headers: 'Host: s3cr3t', ws-opts: {headers: {Host: s3cr3t}}",
+            Level::Warning,
+            OTHER_HEADERS,
+        ),
+        ("tcp", "ws-headers: {Host: s3cr3t}", Level::Info, NOT_WS),
+    ];
+    for (network, keys, level, tail) in cases {
+        let text = format!(
+            "proxies:\n  - {{name: w, type: vmess, server: x, port: 1, uuid: u, cipher: auto, network: {network}, {keys}}}\n"
+        );
+        let key = keys.split(':').next().unwrap();
+        let found = notice(&text, "proxy_option", "proxies[0]", Linux);
+        assert_eq!(
+            (found.level(), found.message()),
+            (
+                level,
+                format!("w: {key} is ignored: it was removed{tail}").as_str()
+            ),
+            "{network} {keys}"
+        );
+    }
+}

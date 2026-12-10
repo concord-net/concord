@@ -3,7 +3,7 @@
 //! Everything else the load report says is `info`, which only reaches the log. A code that holds
 //! both levels is told apart by its path.
 
-use concord_config::{Level, LoadOptions, load_str};
+use concord_config::{Level, LoadOptions, Platform, Profile, load_str};
 
 const NODES: &str = "\
 proxies:
@@ -11,13 +11,20 @@ proxies:
   - {name: ts, type: easytier}
 ";
 
+/// Linux, where every key mihomo acts on anywhere is acted on.
+fn load(text: &str) -> Profile {
+    let options = LoadOptions {
+        platform: Platform::Linux,
+        ..LoadOptions::default()
+    };
+    load_str(text, &options).unwrap()
+}
+
 fn levels(text: &str) -> Vec<(Level, &'static str, String)> {
-    let profile = load_str(text, &LoadOptions::default()).unwrap();
-    profile
-        .report
-        .warnings
+    load(text)
+        .warnings()
         .iter()
-        .map(|w| (w.level, w.code, w.path.clone()))
+        .map(|w| (w.level(), w.code(), w.path().to_string()))
         .collect()
 }
 
@@ -283,11 +290,10 @@ fn an_entry_hosts_skips_and_a_default_listener_option_are_info() {
 
 #[test]
 fn a_profile_with_only_info_has_no_warning() {
-    let profile = load_str(
-        "foo: bar\niptables: {enable: true}\ndns: {fake-ip-ttl: -1}\n",
-        &LoadOptions::default(),
-    )
-    .unwrap();
-    assert!(!profile.report.warnings.is_empty());
-    assert!(!profile.report.has_warnings(), "{:?}", profile.report);
+    let reported = load("foo: bar\niptables: {enable: true}\ndns: {fake-ip-ttl: -1}\n").warnings();
+    assert!(!reported.is_empty());
+    assert!(
+        reported.iter().all(|w| w.level() == Level::Info),
+        "{reported:?}"
+    );
 }

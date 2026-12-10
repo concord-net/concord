@@ -9,17 +9,24 @@ deliberate differences, what is left out, and what is supported only in part.
 |---|---|
 | The profile is rejected, and the built-in empty config runs instead, routing everything direct | The profile is wrong: an unknown or malformed rule, an illegal field, a reference to something that does not exist |
 | The node is set aside with a warning | The node uses something Concord does not support, or its options cannot be built into a working node (a certificate that cannot be read, a malformed fingerprint pin, REALITY over `ws`). A group left empty by this, or whose selected node was set aside, refuses connections instead of falling back to another member; `empty-fallback` applies when given |
-| The key is ignored, with a warning | Ignoring it changes behaviour: where traffic goes, which nodes or groups work, how names resolve, what the TUN captures, whether an inbound starts, or whether a MITM rule applies |
+| The key is ignored, with a warning | Ignoring it changes behaviour on the platform the profile runs on: where traffic goes, which nodes or groups work, how names resolve, what the TUN captures, whether an inbound starts, or whether a MITM rule applies |
 | The key is ignored, noted at `info` | Ignoring it changes none of that: it only means Concord reads the profile differently from mihomo or not at all |
 | The key is accepted with no effect and no report | It only picks how mihomo does something that Concord does its own way, such as `geodata-mode`, `geox-url.geoip`, `geodata-loader`, `geosite-matcher`, `etag-support`, `tun.stack` and the TUN's `gso-max-size`, `recvmsgx`, `sendmsgx` and `processors-per-channel` |
 
-A report entry has the level `warning` when the behaviour differs from what the profile says, and `info` otherwise.
-The warnings are a node or group that does not work or dials differently (including a group's dropped members or ignored
-`default-selected`, a node's ignored `ws-path` and `ws-headers`, a group's ignored `dialer-proxy`, `interface-name` and
-`routing-mark`, and a provider left empty), a DNS upstream or `dns.fallback` that is left out, a `dhcp://` upstream
-that runs as `system://`, a `hosts` entry naming no declared `dns` script, a rule naming no declared script, a port or
-an inbound that stays closed or serves plaintext where the profile asks for TLS, a MITM section or line that does not apply, and a TUN key that changes what is
-captured (the scope keys, `inet6-address`, `auto-redirect` and `loopback-address`). Every other entry is `info`: an unknown or unsupported key, a number that takes its default, a node option
+A report entry has the level `warning` when the behaviour differs from what the profile asks for, and `info`
+otherwise. A key that would change nothing where the profile runs is `info` there, and its message does not claim a
+difference. Two kinds are warnings although mihomo ignores them too, since what they ask for does not happen: a node's
+`ws-path` or `ws-headers` that asks for something its `ws-opts` does not give, and a group's own `dialer-proxy`, its
+`interface-name` except on Android and its `routing-mark` on Linux. The other warnings are a node or group that does not
+work or dials differently (including a group's dropped members or ignored `default-selected`, and a provider left
+empty), a DNS upstream or
+`dns.fallback` that is left out, a `dhcp://` upstream that runs as `system://`, a `hosts` entry naming no declared `dns`
+script, a rule naming no declared script, a port or an inbound that stays closed or serves plaintext where the profile
+asks for TLS, a MITM section or line that does not apply, `tun.dns-mode: disabled` with `auto-route` except on Android,
+and a TUN key that changes what is captured: `inet6-address`
+and `loopback-address` except on Android, and on Linux also `auto-redirect`, the route set, uid range, port range and
+MAC address keys. Android here is the Android build, whose host sets up the TUN and the dialing sockets itself; Linux
+is every other Linux build. Every other entry is `info`: an unknown or unsupported key, a number that takes its default, a node option
 Concord reads differently, a `hosts` entry that is skipped for another reason, another option of an inbound listener, a TUN
 setting that differs (`congestion-controller`, `gso`), the TUN's package keys (`include-package`, `exclude-package`
 and `include-android-user`, whose apps the host picks), and a key an embedding app owns. `config.warnings` and `concord -t`
@@ -92,7 +99,7 @@ mihomo; a key that only uses one, such as `copy: *domain`, is still unknown.
 | An OpenVPN node without `ping` or `ping-restart` whose server pushes them | The pushed values are ignored, so a tunnel left idle past the server's timeout is not noticed and the next dial waits for its timeout | The pushed values apply where the node sets none, as in OpenVPN 2.6 |
 | A number too wide for its field in a rule or group, such as `DST-PORT,70000`, `DSCP,300` or `tolerance: -1` | Cut to the field's width without a warning | Refused when loading |
 | The replacement text of `override.proxy-name` | .NET rules: `$1x` is group 1 followed by `x` | Rust `regex` rules: `$1x` names a group called `1x`, so write `${1}x` |
-| The TUN keys that choose what is captured: `route-address-set`, `route-exclude-address-set`, `include-uid-range`, `exclude-uid-range`, `exclude-src-port-range`, `exclude-dst-port-range`, `inet6-address`, `auto-redirect`, `loopback-address`, `include-android-user`, `include-package`, `exclude-package`, `include-mac-address` and `exclude-mac-address` | Applied | Ignored with a warning that the TUN captures other traffic than the profile says, except `include-package`, `exclude-package` and `include-android-user`, which are noted at `info`: an app that embeds Concord picks the apps itself |
+| The TUN keys that choose what is captured: `route-address-set`, `route-exclude-address-set`, `include-uid-range`, `exclude-uid-range`, `exclude-src-port-range`, `exclude-dst-port-range`, `inet6-address`, `auto-redirect`, `loopback-address`, `include-android-user`, `include-package`, `exclude-package`, `include-mac-address` and `exclude-mac-address` | Applied, `inet6-address` and `loopback-address` on desktop platforms and the others but the package keys on Linux only; an Android app that embeds mihomo as FlClash did passes it none of them | Ignored. Where mihomo applies the key, a warning says the TUN captures other traffic than the profile says; elsewhere it is noted at `info`. `include-package`, `exclude-package` and `include-android-user` are always `info`: an app that embeds Concord picks the apps itself |
 | `iptables` | Installs redirect rules on Linux | Ignored, noted at `info`; Concord does not run as a Linux router |
 | A DoH upstream's name in DNS records, logs and errors | The whole URL | `scheme://host:port`: the path, which may carry an access token, goes to the server alone, so upstreams that differ only in their path are named alike |
 | A DNS entry's values in config errors and warnings | A bad port, address or RCode name is quoted, as is an invalid `ecs` value | Only the key, the index and the reason, or for `ecs` the upstream and the option; an unsupported scheme is still named. A password written without escapes can land in any of those places |
@@ -282,7 +289,9 @@ paths, fields, status codes, `Authorization: Bearer` secret and CORS. The differ
   instead of handing over to the next address.
 - SSH RSA host keys. Modern servers offer ed25519; RSA client keys are supported.
 - `global-client-fingerprint`, which mihomo also removed (noted at `info`), and a node's `ws-path` and `ws-headers`, which
-  it removed in favour of `ws-opts`; a node that writes them dials with the default path and headers, so it gets a warning.
+  it removed in favour of `ws-opts`, so both read only `ws-opts`. The report warns when that dials with another path or
+  without a header the old key asks for, and notes the key at `info` when `ws-opts` already gives the same or the node
+  does not use `ws`.
 
 ## Partial Support
 
@@ -464,9 +473,11 @@ paths, fields, status codes, `Authorization: Bearer` secret and CORS. The differ
   the interface's forwarding, router-discovery, DAD and DNS-registration options are not set. `tun.dns-mode` is not
   read: with `auto-route` the TUN becomes the system resolver on every desktop platform, macOS included, where mihomo
   leaves it off unless `dns-mode` asks; the macOS entry lives in the dynamic store and goes away with the process.
+  So `dns-mode: disabled` with `auto-route` gets a warning on desktop platforms.
   The keys that narrow what the TUN captures by package, Android user, uid range, port range, MAC address or route
-  set, and `inet6-address`, `auto-redirect` and `loopback-address`, are ignored, so the TUN captures other traffic than they say; the warning says so, except for the package and Android user keys, which
-  are noted at `info`. An app that embeds Concord picks the apps that go through its TUN itself.
+  set, and `inet6-address`, `auto-redirect` and `loopback-address`, are ignored. Where mihomo would apply one, the TUN
+  captures other traffic than it says and the report warns; the package and Android user keys are always noted at
+  `info`. An app that embeds Concord picks the apps that go through its TUN itself.
 - **DNS:** a `dhcp://<interface>` upstream runs as `system://` with a warning. An `et://`, `easytier://`, `ts://` or
   `tailscale://` server is skipped with a warning: `ts://` and `tailscale://` are unnecessary because `mesh.tailscale`
   resolves MagicDNS names and split-DNS suffixes automatically from the node's effective DNS snapshot, and Concord has

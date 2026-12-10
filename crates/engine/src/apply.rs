@@ -498,7 +498,7 @@ pub(crate) async fn build(
     let nodes = outbounds.env().nodes.clone();
     let mesh_spec = tailscale_spec(shared, home, &profile, staged_mesh, &dns, nodes)?;
 
-    let warnings = warning_views(&profile, shared.android);
+    let warnings = warning_views(&profile);
     log_warnings(&warnings);
     let deferred_geo = program.deferred_geo().to_vec();
 

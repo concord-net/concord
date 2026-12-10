@@ -23,6 +23,7 @@ use super::types::*;
 use crate::Map;
 use crate::error::{ConfigError, Result};
 use crate::lenient::Fields;
+use crate::report::Cause;
 
 pub const T0_PROXY_TYPES: &[&str] = &[
     "direct",
@@ -627,7 +628,7 @@ mod tests {
     fn texts(def: &ProxyDef) -> Vec<String> {
         crate::proxy::proxy_notes(def)
             .into_iter()
-            .map(|(_, text)| text)
+            .map(|note| note.text)
             .collect()
     }
 
@@ -880,8 +881,8 @@ mod tests {
                 json!({"name": "w", "type": "vmess", "server": "x", "port": 1, "uuid": "u", "cipher": "auto",
                        "network": "ws", "ws-path": "/p", "ws-headers": {"Host": "h"}}),
                 vec![
-                    "ws-path is ignored: it was removed; write ws-opts.path",
-                    "ws-headers is ignored: it was removed; write ws-opts.headers",
+                    "ws-path is ignored: it was removed and ws-opts.path is not set, so the path is /",
+                    "ws-headers is ignored: it was removed and ws-opts.headers is not set",
                 ],
             ),
             (

@@ -7,10 +7,10 @@ use std::time::Duration;
 use arc_swap::ArcSwap;
 use async_trait::async_trait;
 use concord_common::{Address, BoxStream, CoreError, DialCx, NodeDialer, PacketSession};
-use concord_config::ConfigError;
 use concord_config::filter::{Matcher, compile_pattern};
 use concord_config::group::{GroupDef, GroupKind, LbStrategy};
 use concord_config::profile::Profile;
+use concord_config::{Cause, ConfigError, Kind, Notice, SubjectKind};
 
 use super::{Entry, Outbounds, PickCache};
 use crate::check::{Check, CheckParams, Source};
@@ -314,9 +314,15 @@ impl Outbounds {
                     (name, Entry::Leaf(Leaf::new(outbound, None)))
                 }
                 Err(failure) => {
-                    let message = format!("{}: {}", def.name, failure.message);
                     let at = format!("proxies.{}", def.name);
-                    profile.report.warn("proxy_quarantined", at, message);
+                    profile.report.add(
+                        Notice::new(
+                            Kind::Warn(Cause::ProxyQuarantined),
+                            at,
+                            failure.message.clone(),
+                        )
+                        .subject(SubjectKind::Node, def.name.clone()),
+                    );
                     let ghost = ghost(&def.name, def.kind.type_name(), &failure.message);
                     (ghost.name.clone(), Entry::Ghost(ghost))
                 }

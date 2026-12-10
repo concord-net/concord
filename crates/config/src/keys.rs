@@ -306,24 +306,6 @@ pub const TUN_T2: &[&str] = &[
     "file-descriptor",
 ];
 
-/// TUN_T2 keys that change what the TUN captures: its scope, its IPv6 address, the redirect and loopback addresses.
-pub const TUN_SCOPE: &[&str] = &[
-    "inet6-address",
-    "auto-redirect",
-    "loopback-address",
-    "route-address-set",
-    "route-exclude-address-set",
-    "include-uid-range",
-    "exclude-uid-range",
-    "exclude-src-port-range",
-    "exclude-dst-port-range",
-    "include-android-user",
-    "include-package",
-    "exclude-package",
-    "include-mac-address",
-    "exclude-mac-address",
-];
-
 pub const SNIFFER_T0: &[&str] = &[
     "enable",
     "sniff",

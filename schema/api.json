@@ -1412,12 +1412,46 @@
         },
         "message": {
           "type": "string"
+        },
+        "key": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The profile key the warning is about, the same wherever it was found, except a DNS\nupstream's, which carries its index."
+        },
+        "subject": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WarningSubject"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The node or listener it is about; `message` opens with its name and `: `."
         }
       },
       "required": [
         "level",
         "path",
         "message"
+      ]
+    },
+    "WarningSubject": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "description": "`node` or `listener`."
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "name"
       ]
     },
     "ConfigApplyParams": {

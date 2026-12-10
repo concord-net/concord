@@ -120,7 +120,7 @@ pub async fn check_config(
     on_parse_stack(move || {
         let raw = parse_raw(&read_file(&scope, &path)?).map_err(Failure::Config)?;
         let profile = apply::load(raw, &context).map_err(Failure::Config)?;
-        Ok(crate::views::warning_views(&profile, context.android))
+        Ok(crate::views::warning_views(&profile))
     })
     .await?
 }
@@ -317,7 +317,10 @@ mod tests {
         .unwrap();
         let path = path.to_string_lossy().into_owned();
         let codes = |warnings: Vec<WarningView>| -> Vec<(String, &'static str)> {
-            warnings.into_iter().map(|w| (w.path, w.code)).collect()
+            warnings
+                .iter()
+                .map(|w| (w.path().to_string(), w.code()))
+                .collect()
         };
         let desktop = codes(
             check_config(

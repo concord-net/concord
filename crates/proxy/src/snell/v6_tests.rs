@@ -275,8 +275,8 @@ fn v6_options_warn_for_older_versions_and_quarantine_oversized_id() {
             assert!(
                 concord_config::proxy::proxy_notes(&def)
                     .iter()
-                    .any(|(_, message)| message
-                        == &format!("{key} is ignored: only snell version 6 reads it")),
+                    .any(|note| note.text
+                        == format!("{key} is ignored: only snell version 6 reads it")),
                 "{node}"
             );
         }

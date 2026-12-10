@@ -9,7 +9,7 @@ use crate::error::{ConfigError, Result};
 use crate::general::General;
 use crate::keys::{self, Tier, Tiers};
 use crate::lenient::scalar_text;
-use crate::report::{Level, LoadReport};
+use crate::report::{Cause, Kind, LoadReport, Notice};
 use crate::rule::RuleLines;
 use crate::yaml::{self, ParsedDocument, SourceLines};
 
@@ -194,37 +194,41 @@ pub(crate) fn strip_anchored_templates(root: &mut Map, templates: &HashSet<Vec<S
 fn section_user_keys(report: &mut LoadReport, name: &str, user: &Map, tiers: &Tiers) {
     for (key, value) in user {
         match tiers.of(key) {
-            Some(Tier::T2) if asks_for_something(value) => {
-                let (level, message) = unsupported_note(name, key);
-                report.push(level, "unsupported_key", format!("{name}.{key}"), message);
-            }
+            // `tun::load` reports it, whose level depends on `auto-route`.
+            Some(Tier::T2) if name == "tun" && key == "dns-mode" => {}
+            Some(Tier::T2) if asks_for_something(value) => report.add(unsupported(name, key)),
             None => report.info("unknown_key", format!("{name}.{key}"), "unknown key"),
             _ => {}
         }
     }
 }
 
-/// Only a `tun` key that narrows or widens what the TUN captures changes behaviour when ignored,
-/// and not the package keys: the host picks the apps, and mihomo reads them on Android alone.
-fn unsupported_note(section: &str, key: &str) -> (Level, &'static str) {
-    match key {
-        "global-client-fingerprint" if section.is_empty() => (
-            Level::Info,
+pub(crate) const IGNORED: &str = "key is not supported by this core and is ignored";
+
+pub(crate) fn ignored_key(kind: Kind, path: impl Into<String>, text: &str) -> Notice {
+    let path = path.into();
+    Notice::new(kind, path.clone(), text).key(path)
+}
+
+fn unsupported(section: &str, key: &str) -> Notice {
+    let info = Kind::Info("unsupported_key");
+    let path = match section {
+        "" => key.to_string(),
+        _ => format!("{section}.{key}"),
+    };
+    let (kind, text) = match (section, key) {
+        ("", "global-client-fingerprint") => (
+            info,
             "key was removed and is ignored; set client-fingerprint on each node instead",
         ),
-        _ if section != "tun" || !keys::TUN_SCOPE.contains(&key) => (
-            Level::Info,
-            "key is not supported by this core and is ignored",
-        ),
-        "include-package" | "exclude-package" | "include-android-user" => (
-            Level::Info,
+        ("tun", "include-package" | "exclude-package" | "include-android-user") => (
+            info,
             "key is not supported by this core and is ignored, so the TUN captures other apps than the profile says; an app that embeds the core picks the apps itself",
         ),
-        _ => (
-            Level::Warning,
-            "key is not supported by this core and is ignored, so the TUN captures other traffic than the profile says",
-        ),
-    }
+        ("tun", _) => (Cause::of_tun_key(key).map_or(info, Kind::Warn), IGNORED),
+        _ => (info, IGNORED),
+    };
+    ignored_key(kind, path, text)
 }
 
 impl RawConfig {
@@ -310,8 +314,7 @@ impl RawConfig {
                     }
                     Some(Tier::T2) => {
                         if asks_for_something(&value) {
-                            let (level, message) = unsupported_note("", other);
-                            raw.report.push(level, "unsupported_key", other, message);
+                            raw.report.add(unsupported("", other));
                         }
                         raw.extra.insert(key, value);
                     }
@@ -601,18 +604,19 @@ mod tests {
             "external-ui: \"\"\nexternal-controller-tls: \"\"\ntun:\n  dns-mode: \"\"\nsniffer:\n  sniffing: null\n  port-whitelist: []\n",
         )
         .unwrap();
-        assert!(raw.report.warnings.is_empty());
-        let raw = parse_raw_str("external-ui: ui\ntun:\n  dns-mode: fake\n").unwrap();
-        assert_eq!(raw.report.warnings.len(), 2);
+        assert!(raw.report.read(crate::Platform::TARGET).is_empty());
+        let raw =
+            parse_raw_str("external-ui: ui\ntun:\n  endpoint-independent-nat: true\n").unwrap();
+        assert_eq!(raw.report.read(crate::Platform::TARGET).len(), 2);
     }
 
     #[test]
     fn the_removed_global_fingerprint_points_at_the_nodes() {
         let raw = parse_raw_str("global-client-fingerprint: chrome\n").unwrap();
-        let warning = &raw.report.warnings[0];
-        assert_eq!(warning.code, "unsupported_key");
+        let warning = &raw.report.read(crate::Platform::TARGET)[0];
+        assert_eq!(warning.code(), "unsupported_key");
         assert_eq!(
-            warning.message,
+            warning.message(),
             "key was removed and is ignored; set client-fingerprint on each node instead"
         );
     }
@@ -620,14 +624,13 @@ mod tests {
     #[test]
     fn a_tun_key_that_changes_what_is_captured_says_so() {
         let raw = parse_raw_str(
-            "iptables: {enable: true}\ntun:\n  include-package: [a.b]\n  exclude-uid-range: ['1:2']\n  dns-mode: fake\n",
+            "iptables: {enable: true}\ntun:\n  include-package: [a.b]\n  exclude-uid-range: ['1:2']\n  endpoint-independent-nat: true\n",
         )
         .unwrap();
-        let warned: Vec<(&str, &str, &str)> = raw
-            .report
-            .warnings
+        let reported = raw.report.read(crate::Platform::Linux);
+        let warned: Vec<(&str, &str, &str)> = reported
             .iter()
-            .map(|w| (w.code, w.path.as_str(), w.message.as_str()))
+            .map(|w| (w.code(), w.path(), w.message()))
             .collect();
         let plain = "key is not supported by this core and is ignored";
         assert_eq!(
@@ -644,7 +647,7 @@ mod tests {
                     "tun.exclude-uid-range",
                     "key is not supported by this core and is ignored, so the TUN captures other traffic than the profile says"
                 ),
-                ("unsupported_key", "tun.dns-mode", plain),
+                ("unsupported_key", "tun.endpoint-independent-nat", plain),
             ]
         );
     }
@@ -659,12 +662,8 @@ mod tests {
         assert_eq!(json["foo"], "bar");
         assert_eq!(json["iptables"]["enable"], true);
         assert_eq!(json["tun"]["icmp-timeout"], 4);
-        let paths: Vec<&str> = raw
-            .report
-            .warnings
-            .iter()
-            .map(|w| w.path.as_str())
-            .collect();
+        let reported = raw.report.read(crate::Platform::TARGET);
+        let paths: Vec<&str> = reported.iter().map(|w| w.path()).collect();
         assert!(paths.contains(&"iptables"));
         assert!(paths.contains(&"foo"));
         assert!(paths.contains(&"tun.icmp-timeout"));
@@ -680,12 +679,8 @@ mod tests {
         assert_eq!(json["proxy-providers"]["a"]["interval"], 3600);
         assert!(json.get("p").is_none());
         assert!(json.get("name").is_none());
-        let paths: Vec<&str> = raw
-            .report
-            .warnings
-            .iter()
-            .map(|w| w.path.as_str())
-            .collect();
+        let reported = raw.report.read(crate::Platform::TARGET);
+        let paths: Vec<&str> = reported.iter().map(|w| w.path()).collect();
         assert_eq!(paths, ["foo"]);
     }
 

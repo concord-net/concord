@@ -2,7 +2,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
 
 use super::types::*;
-use crate::report::Level;
+use crate::report::Kind;
 
 /// A WireGuard `dns` entry the core can use, and whether it is TCP: plain UDP, or `udp://` or `tcp://` with an
 /// address.
@@ -89,28 +89,46 @@ fn unavailable_congestion(kind: &ProxyKind) -> Option<&str> {
     name.eq_ignore_ascii_case("bbr3").then_some(name.as_str())
 }
 
-/// What the node's options say that the app should show, beyond what makes it unsupported, each with the level it is
-/// reported at.
-pub fn proxy_notes(def: &ProxyDef) -> Vec<(Level, String)> {
-    let mut out: Vec<(Level, String)> = def
+pub struct ProxyNote {
+    pub kind: Kind,
+    pub key: Option<String>,
+    pub text: String,
+}
+
+impl ProxyNote {
+    fn info(text: String) -> Self {
+        ProxyNote {
+            kind: Kind::Info("proxy_option"),
+            key: None,
+            text,
+        }
+    }
+}
+
+/// What the node's options say that the app should show, beyond what makes it unsupported.
+pub fn proxy_notes(def: &ProxyDef) -> Vec<ProxyNote> {
+    let mut out: Vec<ProxyNote> = def
         .ignored
         .iter()
-        .map(|note| (note.level, note.to_string()))
+        .map(|note| ProxyNote {
+            kind: match note.kind {
+                Kind::Info(_) => Kind::Info("proxy_option"),
+                warn => warn,
+            },
+            key: Some(note.key.clone()),
+            text: note.to_string(),
+        })
         .collect();
     if let Some(name) = unavailable_congestion(&def.kind) {
-        out.push((
-            Level::Info,
-            format!(
-                "ip-stack.congestion-controller {name} is not available, so cubic runs instead"
-            ),
-        ));
+        out.push(ProxyNote::info(format!(
+            "ip-stack.congestion-controller {name} is not available, so cubic runs instead"
+        )));
     }
     for (key, value) in fingerprints(&def.kind) {
         if let Some(modern) = deprecated_fingerprint(value) {
-            out.push((
-                Level::Info,
-                format!("{key} `{value}` is deprecated and is treated as `{modern}`"),
-            ));
+            out.push(ProxyNote::info(format!(
+                "{key} `{value}` is deprecated and is treated as `{modern}`"
+            )));
         }
     }
     if let ProxyKind::WireGuard(wg) = &def.kind
@@ -134,14 +152,13 @@ pub fn proxy_notes(def: &ProxyDef) -> Vec<(Level, String)> {
         .chain(cookies)
         .collect();
         if !unapplied.is_empty() {
-            out.push((
-                Level::Info,
-                format!("amnezia-wg-option {} are not applied", unapplied.join(", ")),
-            ));
+            out.push(ProxyNote::info(format!(
+                "amnezia-wg-option {} are not applied",
+                unapplied.join(", ")
+            )));
         }
         if amnezia.random_trailers {
-            out.push((
-                Level::Info,
+            out.push(ProxyNote::info(
                 "amnezia-wg-option random-trailers is applied to handshake messages only, \
                  not to transport messages"
                     .to_string(),
@@ -161,13 +178,10 @@ pub fn proxy_notes(def: &ProxyDef) -> Vec<(Level, String)> {
             .map(|(index, _)| format!("dns[{index}]"))
             .collect();
         if !skipped.is_empty() && skipped.len() < dns.len() {
-            out.push((
-                Level::Info,
-                format!(
-                    "{} skipped: only plain UDP and TCP servers are used",
-                    skipped.join(", ")
-                ),
-            ));
+            out.push(ProxyNote::info(format!(
+                "{} skipped: only plain UDP and TCP servers are used",
+                skipped.join(", ")
+            )));
         }
     }
     out
@@ -187,7 +201,7 @@ mod tests {
         match parse_proxy(&map, &Capabilities::full()).unwrap() {
             ProxyParse::Ok(def) => proxy_notes(&def)
                 .into_iter()
-                .map(|(_, text)| text)
+                .map(|note| note.text)
                 .collect(),
             ProxyParse::Quarantined { reason, .. } => panic!("{reason}"),
         }

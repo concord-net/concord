@@ -2,6 +2,8 @@ use crate::Map;
 use crate::error::Result;
 use crate::lenient::Fields;
 use crate::net::{IpCidr, parse_cidr};
+use crate::raw::{IGNORED, asks_for_something, ignored_key};
+use crate::report::{Cause, Kind, LoadReport};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TunConfig {
@@ -50,6 +52,21 @@ fn narrow<T: TryFrom<i128>>(values: Vec<i128>) -> Vec<T> {
         .into_iter()
         .filter_map(|n| T::try_from(n).ok())
         .collect()
+}
+
+/// `dns-mode: disabled` leaves the system's resolver alone in mihomo (sing-tun `tun.go`
+/// `DNSModeOrDefault`); this core takes it over whenever `auto-route` is on.
+pub(crate) fn load(map: &Map, report: &mut LoadReport) -> Result<TunConfig> {
+    let tun = TunConfig::from_map(map)?;
+    if let Some(mode) = map.get("dns-mode").filter(|mode| asks_for_something(mode)) {
+        let kind = if tun.auto_route && mode.as_str() == Some("disabled") {
+            Kind::Warn(Cause::TunDnsMode)
+        } else {
+            Kind::Info("unsupported_key")
+        };
+        report.add(ignored_key(kind, "tun.dns-mode", IGNORED));
+    }
+    Ok(tun)
 }
 
 impl TunConfig {

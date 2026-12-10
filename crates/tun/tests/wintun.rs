@@ -54,6 +54,48 @@ fn has_every_prefix(name: &str, list: &[([u8; 4], u8)]) {
     }
 }
 
+/// The adapter's MTU in one family, empty when it has no interface of that family.
+fn mtu_on(alias: &str, family: &str) -> String {
+    let script =
+        format!("(Get-NetIPInterface -InterfaceAlias '{alias}' -AddressFamily {family}).NlMtu");
+    let shown = Command::new("powershell")
+        .args(["-NoProfile", "-Command", &script])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&shown.stdout).trim().to_owned()
+}
+
+fn with_mtu_1400(name: &str, v4: [u8; 4], v6: Option<&str>) -> TunDevice {
+    let options = TunOptions {
+        device: Some(name.to_owned()),
+        mtu: 1400,
+        inet4_address: Prefix::new(v4.into(), 30).into_iter().collect(),
+        inet6_address: v6.and_then(Prefix::parse).into_iter().collect(),
+        ..TunOptions::default()
+    };
+    TunDevice::create(&options).unwrap()
+}
+
+#[tokio::test]
+#[ignore = "needs administrator rights and creates a wintun adapter"]
+async fn a_device_without_an_ipv6_address_leaves_the_ipv6_mtu_alone() {
+    let device = with_mtu_1400("concord-wintun-mtu4", [198, 18, 251, 1], None);
+    assert_eq!(mtu_on(device.name(), "IPv4"), "1400");
+    assert_ne!(mtu_on(device.name(), "IPv6"), "1400");
+}
+
+#[tokio::test]
+#[ignore = "needs administrator rights, IPv6 enabled, and creates a wintun adapter"]
+async fn a_device_with_an_ipv6_address_sets_both_mtus() {
+    let device = with_mtu_1400(
+        "concord-wintun-mtu6",
+        [198, 18, 250, 1],
+        Some("fdfe:dcba:9877::1/126"),
+    );
+    assert_eq!(mtu_on(device.name(), "IPv4"), "1400");
+    assert_eq!(mtu_on(device.name(), "IPv6"), "1400");
+}
+
 #[tokio::test]
 #[ignore = "needs administrator rights and creates a wintun adapter"]
 async fn a_single_ipv4_prefix_is_on_the_adapter() {

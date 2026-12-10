@@ -334,6 +334,10 @@ type Server struct {
 	// forwarding, PeerAPI) in netstack's place. network is "tcp" or "udp".
 	TailnetDial func(ctx context.Context, network string, dst netip.AddrPort) (net.Conn, error)
 
+	// Concord: HostLogin leaves starting a login to the host, which watches the IPN bus for
+	// NeedsLogin: Start does not call StartLoginInteractive itself.
+	HostLogin bool
+
 	initOnce            sync.Once
 	initErr             error
 	lb                  *ipnlocal.LocalBackend
@@ -1024,7 +1028,8 @@ func (s *Server) start() (reterr error) {
 		return fmt.Errorf("starting backend: %w", err)
 	}
 	st := lb.State()
-	if st == ipn.NeedsLogin || envknob.Bool("TSNET_FORCE_LOGIN") {
+	if s.HostLogin { // Concord
+	} else if st == ipn.NeedsLogin || envknob.Bool("TSNET_FORCE_LOGIN") {
 		s.logf("LocalBackend state is %v; running StartLoginInteractive...", st)
 		if err := s.lb.StartLoginInteractive(s.shutdownCtx); err != nil {
 			return fmt.Errorf("StartLoginInteractive: %w", err)

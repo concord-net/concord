@@ -3,13 +3,12 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use arc_swap::ArcSwap;
-use concord_common::mesh::{MeshState, NameClaim};
+use concord_common::mesh::{MeshLogin, MeshState, NameClaim};
 use concord_common::{DialEnv, SockOpts};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use crate::claims::{Claims, under_any};
-use crate::digest::Digest;
 use crate::launch::{Attempt, Launch};
 #[cfg(any(test, feature = "test-support"))]
 pub use crate::receipts::WaitDrainingHook;
@@ -151,13 +150,12 @@ impl SlotPhase {
         }
     }
 
-    /// The login page, possibly not yet known, when the tunnel asks for a login.
-    pub(crate) fn tunnel_login(&self) -> Option<&str> {
+    pub(crate) fn tunnel_login(&self) -> Option<&MeshLogin> {
         match self {
             Self::Active {
-                tunnel: TunnelState::NeedsLogin(url),
+                tunnel: TunnelState::NeedsLogin(login),
                 ..
-            } => Some(url),
+            } => Some(login),
             _ => None,
         }
     }
@@ -221,18 +219,6 @@ impl SlotPhase {
             _ => None,
         }
     }
-
-    pub(crate) fn follow_login(&mut self, digest: &Digest) {
-        if let Some((_, t)) = self.tunnel_mut()
-            && let TunnelState::NeedsLogin(url) = t
-        {
-            match digest.state.as_str() {
-                "NeedsLogin" if !digest.auth_url.is_empty() => url.clone_from(&digest.auth_url),
-                "NeedsMachineAuth" | "Running" | "Stopped" => *t = TunnelState::Starting,
-                _ => {}
-            }
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -263,7 +249,7 @@ pub(crate) enum ClosePlan {
 
 pub(crate) enum TunnelState {
     Starting,
-    NeedsLogin(String),
+    NeedsLogin(MeshLogin),
     Ready(Arc<Tunnel>),
 }
 
@@ -366,7 +352,7 @@ pub(crate) enum AcquireKind {
 
 pub(crate) enum TunnelUpdate {
     Ready(Arc<Tunnel>),
-    NeedsLogin(String),
+    NeedsLogin(MeshLogin),
     Cleared,
 }
 
@@ -519,8 +505,8 @@ pub(crate) enum AddrVerdict {
 pub(crate) enum ViewStatus {
     Simple(MeshState, String),
     Digest,
-    /// The digest, overridden by the tunnel asking for a login at this URL, if it knows it yet.
-    Login(String),
+    /// The digest, overridden by the tunnel waiting for this login.
+    Login(MeshLogin),
 }
 
 /// Lock-free atomic snapshot read by `ScopedClaims`, `TailscaleOutbound`, and `Mesh::status`.

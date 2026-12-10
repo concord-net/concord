@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use concord_common::mesh::MeshLogin;
 use concord_common::sync::lock;
 use concord_common::{Initiator, IpVersion, LookupIps, RawSocket, Tasks};
 use concord_platform::Platform;
@@ -38,7 +39,7 @@ const LOOKUP_TIMEOUT: Duration = DNS_TIMEOUT;
 pub(super) enum DesiredStack {
     #[default]
     Idle,
-    NeedsLogin(String),
+    NeedsLogin(MeshLogin),
     Run(Vec<IpAddr>),
 }
 
@@ -143,6 +144,33 @@ impl Bridge {
             update,
         });
         self.desired.send_replace((next_ver, next));
+    }
+
+    fn login(&self, report: &str) {
+        let login = match crate::control::login_report(report) {
+            Ok(login) => login,
+            Err(err) => {
+                tracing::warn!("[Tailscale]({}) bad login report: {err}", self.name);
+                return;
+            }
+        };
+        match &login {
+            MeshLogin::Idle => {
+                self.publish_target(DesiredStack::Idle, TunnelUpdate::Cleared);
+                return;
+            }
+            MeshLogin::Fetching => {}
+            MeshLogin::Ready(url) => {
+                tracing::warn!("[Tailscale]({}) to authenticate, visit: {url}", self.name);
+            }
+            MeshLogin::Failed(why) => {
+                tracing::warn!("[Tailscale]({}) login failed: {why}", self.name);
+            }
+        }
+        self.publish_target(
+            DesiredStack::NeedsLogin(login.clone()),
+            TunnelUpdate::NeedsLogin(login),
+        );
     }
 
     pub(super) fn slot(&self) -> (&TailnetSlot, u64) {
@@ -302,14 +330,7 @@ impl Host for Bridge {
 
     fn event(&self, event: Event<'_>) {
         match event {
-            Event::LoginUrl(url) => {
-                tracing::warn!("[Tailscale]({}) to authenticate, visit: {url}", self.name);
-                let url = url.to_string();
-                self.publish_target(
-                    DesiredStack::NeedsLogin(url.clone()),
-                    TunnelUpdate::NeedsLogin(url),
-                );
-            }
+            Event::Login(report) => self.login(report),
             Event::State(state) => {
                 tracing::info!("[Tailscale]({}) state: {state}", self.name);
             }
@@ -696,7 +717,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::slot::{ApplyResult, DirReceipts, StartRequest};
     use crate::tailnet::Tailnet;
-    use crate::testing::test_env;
+    use crate::testing::{login_ready, test_env};
     use concord_tsnet::{Io, Through};
 
     use crate::via::settled;
@@ -734,10 +755,13 @@ pub(crate) mod tests {
         };
         let (bridge, desired) = Bridge::new(start, &node_tasks);
         let watch = slot.watch();
-        bridge.event(Event::LoginUrl("https://login.test/a"));
+        bridge.event(Event::Login(&login_ready("https://login.test/a")));
         assert_eq!(
             *desired.borrow(),
-            (1, DesiredStack::NeedsLogin("https://login.test/a".into()))
+            (
+                1,
+                DesiredStack::NeedsLogin(MeshLogin::Ready("https://login.test/a".into()))
+            )
         );
         assert!(watch.has_changed().unwrap());
         assert!(slot.view().needs_login);
@@ -747,6 +771,31 @@ pub(crate) mod tests {
         };
         assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
         assert!(err.to_string().contains("https://login.test/a"));
+    }
+
+    #[tokio::test]
+    async fn a_dial_waits_while_a_login_link_is_fetched_and_fails_with_the_reason_there_is_none() {
+        let tracked = crate::testing::Tracked::new();
+        let (start, slot, ..) = test_start_fixture("ts", PathBuf::new(), &tracked.tasks);
+        let (bridge, desired) = Bridge::new(start, &tracked.tasks);
+        let wait = || slot.tunnel_for_gen(1, Duration::from_millis(50));
+        let refused = |outcome: Result<_, crate::slot::TunnelGenErr>| match outcome {
+            Err(crate::slot::TunnelGenErr::Io(err)) => err,
+            _ => panic!("no tunnel is up"),
+        };
+
+        bridge.event(Event::Login(r#"{"state":"fetching"}"#));
+        assert!(slot.view().needs_login);
+        assert_eq!(refused(wait().await).kind(), io::ErrorKind::TimedOut);
+
+        bridge.event(Event::Login(r#"{"state":"failed","error":"invalid key"}"#));
+        let err = refused(wait().await);
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(err.to_string(), "tailscale node needs login: invalid key");
+
+        bridge.event(Event::Login(r#"{"state":"idle"}"#));
+        assert!(!slot.view().needs_login);
+        assert_eq!(*desired.borrow(), (3, DesiredStack::Idle));
     }
 
     pub(crate) fn desired_receiver(bridge: &Bridge) -> watch::Receiver<VersionedTarget> {

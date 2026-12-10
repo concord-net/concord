@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use concord_common::mesh::{MeshClaims, MeshStatus, NameClaim};
+use concord_common::mesh::{MeshClaims, MeshLogin, MeshStatus, NameClaim};
 use concord_common::sync::lock;
 use concord_platform::Platform;
 use tokio::sync::watch;
@@ -430,6 +430,18 @@ impl TailnetSlot {
         Ok((generation, launch))
     }
 
+    pub(crate) fn awaiting_login(&self) -> io::Result<Arc<Launch>> {
+        let (generation, launch) = self.active_launch()?;
+        let view = self.view();
+        if view.generation != generation || !view.needs_login {
+            return Err(io::Error::new(
+                io::ErrorKind::NotConnected,
+                "tailscale mesh does not need a login",
+            ));
+        }
+        Ok(launch)
+    }
+
     /// The status with the traffic counters sampled so far, and the generation to sample next
     /// while it has peers to count.
     pub(crate) fn status(&self) -> (MeshStatus, Option<u64>) {
@@ -683,10 +695,10 @@ impl TailnetSlot {
         match &state.phase {
             SlotPhase::Active { launch, tunnel, .. } => match tunnel {
                 TunnelState::Ready(t) if t.usable() => Ok(Stack::Ready(t.clone())),
-                TunnelState::NeedsLogin(url) => Err(TunnelGenErr::Io(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    format!("tailscale node needs login: visit {url}"),
-                ))),
+                TunnelState::NeedsLogin(MeshLogin::Ready(url)) => {
+                    Err(needs_login(format!("visit {url}")))
+                }
+                TunnelState::NeedsLogin(MeshLogin::Failed(why)) => Err(needs_login(why.clone())),
                 _ => Ok(Stack::Starting(
                     launch.as_ref().and_then(|launch| launch.last_complaint()),
                 )),
@@ -721,6 +733,13 @@ enum Stack {
     Ready(Arc<Tunnel>),
     /// Not up yet, with the node's last complaint.
     Starting(Option<String>),
+}
+
+fn needs_login(what: String) -> TunnelGenErr {
+    TunnelGenErr::Io(io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        format!("tailscale node needs login: {what}"),
+    ))
 }
 
 fn not_running(complaint: Option<String>) -> io::Error {

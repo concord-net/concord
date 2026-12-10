@@ -1225,7 +1225,7 @@ mod tests {
         // NeedsLogin digest with exit_node set (simulating exit_node present on Guarded/Refuse):
         let _ = slot_b.apply(SlotEvent::Netmap {
             generation: 1,
-            json: r#"{"state":"NeedsLogin","auth_url":"https://login.test","exit_node":"p"}"#,
+            json: r#"{"state":"NeedsLogin","exit_node":"p"}"#,
             links: &[],
         });
 

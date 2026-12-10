@@ -637,6 +637,14 @@ impl MeshControl for Mesh {
         Ok(())
     }
 
+    async fn login(&self) -> io::Result<()> {
+        let launch = self.inner.active.load().awaiting_login()?;
+        launch
+            .control(&self.tasks, crate::control::LOGIN.into())
+            .await?;
+        Ok(())
+    }
+
     async fn ping(&self, peer: IpAddr, deadline: tokio::time::Instant) -> io::Result<MeshPing> {
         let slot = (**self.inner.active.load()).clone();
         let (_, launch) =
@@ -666,7 +674,7 @@ mod tests {
     use crate::launch::ManagedNode;
     use crate::slot::{AddrVerdict, Authority, FrozenClaims, PublishedView};
     use crate::slot_view::{ClaimsState, ExitReason, NameVerdict};
-    use crate::testing::{test_env, test_platform};
+    use crate::testing::{login_ready, test_env, test_platform};
 
     fn base_config(ephemeral: bool) -> TailscaleMesh {
         TailscaleMesh {
@@ -3198,7 +3206,7 @@ mod tests {
         assert!(matches!(
             slot1.apply(SlotEvent::Netmap {
                 generation: 3,
-                json: r#"{"state":"NeedsLogin","auth_url":"https://login.test/clear"}"#,
+                json: r#"{"state":"NeedsLogin"}"#,
                 links: &[],
             }),
             ApplyResult::Applied
@@ -4023,7 +4031,7 @@ mod tests {
     async fn mesh_control_watch_survives_enable_disable_and_slot_swaps_with_traffic_and_login_url()
     {
         use crate::launch::tests::{MockNode, MockState};
-        use concord_common::mesh::MeshPath;
+        use concord_common::mesh::{MeshLogin, MeshPath};
 
         let tracked = crate::testing::Tracked::new();
         let bridges: Arc<Mutex<Vec<Arc<crate::tunnel::Bridge>>>> = Arc::new(Mutex::new(Vec::new()));
@@ -4044,7 +4052,7 @@ mod tests {
                                 id,
                                 Ok(r#"{"latency_ms":12.5,"endpoint":"198.51.100.1:41641"}"#),
                             ),
-                            "logout" => b.control_reply(id, Ok("{}")),
+                            "logout" | "login" => b.control_reply(id, Ok("{}")),
                             _ => b.control_reply(id, Err(io::Error::other("unexpected op"))),
                         }
                         true
@@ -4064,6 +4072,10 @@ mod tests {
         assert_eq!(mesh.status().await.state, MeshState::Stopped);
         assert_eq!(
             mesh.logout().await.unwrap_err().kind(),
+            io::ErrorKind::NotConnected
+        );
+        assert_eq!(
+            mesh.login().await.unwrap_err().kind(),
             io::ErrorKind::NotConnected
         );
 
@@ -4094,11 +4106,13 @@ mod tests {
         .unwrap();
 
         let bridge_a = lock(&bridges)[0].clone();
-        bridge_a.event(Event::LoginUrl("https://login.example/a"));
+        bridge_a.event(Event::Login(&login_ready("https://login.example/a")));
         tokio::time::timeout(Duration::from_secs(2), async {
             loop {
                 let st = mesh.status().await;
-                if st.state == MeshState::NeedsLogin && st.login_url == "https://login.example/a" {
+                if st.state == MeshState::NeedsLogin
+                    && st.login == MeshLogin::Ready("https://login.example/a".into())
+                {
                     break;
                 }
                 watch.changed().await.unwrap();
@@ -4106,6 +4120,7 @@ mod tests {
         })
         .await
         .unwrap();
+        mesh.login().await.unwrap();
 
         // NeedsLogin and NeedsApproval must reject runtime controls (Blocking 3).
         assert_eq!(
@@ -4129,6 +4144,7 @@ mod tests {
 
         // Transitioning to NeedsMachineAuth without Addrs must report NeedsApproval, not stale NeedsLogin.
         let _ = watch.borrow_and_update();
+        bridge_a.event(Event::Login(r#"{"state":"idle"}"#));
         bridge_a.event(Event::Netmap(
             &json!({
                 "state": "NeedsMachineAuth",
@@ -4188,33 +4204,32 @@ mod tests {
         assert_eq!(st_a.peers[0].last_seen, 1_796_212_800_000);
 
         // Re-login URL arriving while stale Running digest is still present must surface immediately,
-        // and a fresher NeedsLogin digest URL must supersede the older tunnel URL (Blocking 9).
+        // and a newer link must replace it.
         let _ = watch.borrow_and_update();
-        bridge_a.event(Event::LoginUrl("https://relogin.example/1"));
+        bridge_a.event(Event::Login(&login_ready("https://relogin.example/1")));
         tokio::time::timeout(Duration::from_secs(2), watch.changed())
             .await
             .unwrap()
             .unwrap();
         let relogin = mesh.status().await;
         assert_eq!(relogin.state, MeshState::NeedsLogin);
-        assert_eq!(relogin.login_url, "https://relogin.example/1");
+        assert_eq!(
+            relogin.login,
+            MeshLogin::Ready("https://relogin.example/1".into())
+        );
 
         let _ = watch.borrow_and_update();
-        bridge_a.event(Event::Netmap(
-            &json!({
-                "state": "NeedsLogin",
-                "auth_url": "https://relogin.example/2",
-                "tailnet": "tailnet-a"
-            })
-            .to_string(),
-        ));
+        bridge_a.event(Event::Login(&login_ready("https://relogin.example/2")));
         tokio::time::timeout(Duration::from_secs(2), watch.changed())
             .await
             .unwrap()
             .unwrap();
         let relogin2 = mesh.status().await;
         assert_eq!(relogin2.state, MeshState::NeedsLogin);
-        assert_eq!(relogin2.login_url, "https://relogin.example/2");
+        assert_eq!(
+            relogin2.login,
+            MeshLogin::Ready("https://relogin.example/2".into())
+        );
 
         let _ = watch.borrow_and_update();
         bridge_a.event(Event::Addrs(r#"{"ipv4":"100.64.0.1"}"#));
@@ -4253,6 +4268,10 @@ mod tests {
             .unwrap();
         assert_eq!(pong.latency, Duration::from_micros(12_500));
         assert_eq!(pong.path, MeshPath::Direct("198.51.100.1:41641".into()));
+        assert_eq!(
+            mesh.login().await.unwrap_err().kind(),
+            io::ErrorKind::NotConnected
+        );
         mesh.logout().await.unwrap();
 
         // Slot swap (new hostname): consume prior watch version first, then assert new notification arrives.
@@ -5113,7 +5132,7 @@ mod tests {
             .unwrap();
 
         // Transiently leave Running (NeedsLogin) on the SAME slot/generation before Go replies.
-        bridge.event(Event::LoginUrl("https://reauth.example/1"));
+        bridge.event(Event::Login(&login_ready("https://reauth.example/1")));
         assert!(mesh.inner.active.load().controllable().is_err());
 
         let (b, id) = lock(&pending).take().unwrap();

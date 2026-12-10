@@ -428,12 +428,15 @@ paths, fields, status codes, `Authorization: Bearer` secret and CORS. The differ
   `fd7a:115c:a1e0::53` are not served: the `TAILSCALE` outbound refuses them, with or without an exit node, so a DNS
   server written as `100.100.100.100#TAILSCALE` does not answer. A node answers at most 256 of its peers' DNS
   queries (exit-node and PeerAPI `/dns-query`) at once, across all peers, and fails the rest at once. A node without `hostname` uses the device's system
-  hostname (matching the official Tailscale client) rather than the executable name. A node with no `auth-key` and no saved
-  login fails its dials at once with the login URL and logs it at warning level; hosts observe node state, login URLs,
+  hostname (matching the official Tailscale client) rather than the executable name. A node that needs a login (no
+  `auth-key` and no saved login, a logout, or an expired key) asks the control server for a login URL; dials wait for
+  it and then fail with it, or with the reason none came within 30 seconds, both logged at warning level. A failed
+  request is not repeated until the host calls `mesh.login`, which asks for a new URL. Hosts observe node state, the
+  login (`login.state`: `idle`, `fetching`, `ready` with `url`, or `failed` with `error`; it replaces `loginUrl`),
   peers and traffic counters through `mesh.status` and `mesh.watch` (reporting `stopped` when disabled; this replaces
   the removed `nodeLogin` event on `events.watch`, so hosts migrate from `events.watch`/`nodeLogin` to `mesh.watch`
   and `mesh.status`; traffic counters are sampled when status is read, a later read returns the sample, and a new
-  sample alone does not publish a `mesh.watch` event), and steer the running node with `mesh.setExitNode`, `mesh.logout` and `mesh.ping`. Reloading a profile with unchanged
+  sample alone does not publish a `mesh.watch` event), and steer the running node with `mesh.setExitNode`, `mesh.login`, `mesh.logout` and `mesh.ping`. Reloading a profile with unchanged
   `mesh.tailscale` settings keeps the running node without re-logging in; `ephemeral: true` keeps state in memory;
   `state-dir` is confined to a subdirectory of the home directory outside protected host state. When the device's
   network changes or the TUN comes up, the node keeps its login and address and opens its UDP sockets again on the

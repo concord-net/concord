@@ -49,7 +49,8 @@ impl std::error::Error for Refused {}
 pub use claims::{MeshClaims, NameClaim, NameClaimOutcome, policy_for, resolve_name_claim};
 #[cfg(feature = "io")]
 pub use control::{
-    CONTROL_TIMEOUT, MeshControl, MeshPath, MeshPeer, MeshPing, MeshState, MeshStatus, timeout_ms,
+    CONTROL_TIMEOUT, MeshControl, MeshLogin, MeshPath, MeshPeer, MeshPing, MeshState, MeshStatus,
+    timeout_ms,
 };
 
 /// A file a network keeps what it remembers in. The engine gives one that reads and replaces
@@ -185,7 +186,7 @@ mod control {
     pub enum MeshState {
         #[default]
         Starting,
-        /// The user has to open `MeshStatus::login_url`.
+        /// The user has to log in; `MeshStatus::login` says where that stands.
         NeedsLogin,
         /// Logged in, and waiting for the network's admin to let the device in.
         NeedsApproval,
@@ -213,10 +214,22 @@ mod control {
         pub tx: u64,
     }
 
+    /// Where an interactive login stands.
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    pub enum MeshLogin {
+        #[default]
+        Idle,
+        Fetching,
+        /// The link the user has to open.
+        Ready(String),
+        /// Why there is no link. Nothing asks again until the host calls `MeshControl::login`.
+        Failed(String),
+    }
+
     #[derive(Clone, Debug, Default, PartialEq, Eq)]
     pub struct MeshStatus {
         pub state: MeshState,
-        pub login_url: String,
+        pub login: MeshLogin,
         pub error: String,
         pub network: String,
         pub own: Option<MeshPeer>,
@@ -249,6 +262,15 @@ mod control {
         async fn set_exit_node(&self, exit_node: &str) -> io::Result<()>;
 
         async fn logout(&self) -> io::Result<()>;
+
+        /// Asks for a new login link, which arrives through `status`. `Unsupported` for a
+        /// network that has no interactive login.
+        async fn login(&self) -> io::Result<()> {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "this network has no interactive login",
+            ))
+        }
 
         async fn ping(&self, peer: IpAddr, deadline: tokio::time::Instant) -> io::Result<MeshPing>;
     }

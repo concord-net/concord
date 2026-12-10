@@ -1199,3 +1199,78 @@ fn an_owned_write_waits_for_the_request_and_first_write_to_drain() {
         [&request[..], b"first", b"second"].concat()
     );
 }
+
+/// Returns the client and how many sessions it dialled.
+async fn after_an_unanswered_open(
+    peer: fn(tokio::io::DuplexStream),
+) -> (std::sync::Arc<SingMuxClient>, usize) {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let dials = Arc::new(AtomicUsize::new(0));
+    let dial: MuxDialFn = {
+        let dials = dials.clone();
+        Arc::new(move |_| {
+            dials.fetch_add(1, Ordering::SeqCst);
+            let (near, far) = duplex(1 << 16);
+            peer(far);
+            Box::pin(async move { Ok(Box::new(near) as BoxStream) })
+        })
+    };
+    let client = SingMuxClient::new(
+        SingMuxOptions::default(),
+        dial,
+        concord_common::Tasks::current(Default::default(), Default::default()),
+    );
+    let target = Address::new("1.2.3.4", 80);
+    let mut first = client
+        .connect_tcp(&target, &Default::default())
+        .await
+        .unwrap();
+    let err = first.read(&mut [0u8; 1]).await.unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    drop(first);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let _second = client
+        .connect_tcp(&target, &Default::default())
+        .await
+        .unwrap();
+    let dialled = dials.load(Ordering::SeqCst);
+    (client, dialled)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_that_answers_neither_an_open_nor_a_ping_is_not_picked_again() {
+    let deaf = |mut far: tokio::io::DuplexStream| {
+        tokio::spawn(async move { tokio::io::copy(&mut far, &mut tokio::io::sink()).await });
+    };
+    let start = tokio::time::Instant::now();
+    let (client, dials) = after_an_unanswered_open(deaf).await;
+    assert_eq!(dials, 2);
+    let silent = lock(&client.pool).sessions[0].clone();
+    for (second, closed) in [(44, false), (46, true)] {
+        // Not `sleep`: a driver that spins would keep the paused clock from advancing by itself.
+        while start.elapsed() < Duration::from_secs(second) {
+            tokio::time::advance(Duration::from_secs(1)).await;
+            // `advance` returns before the tasks its timers woke have run.
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(silent.is_closed(), closed, "at {second} s");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_that_answers_the_ping_after_an_unanswered_open_is_reused() {
+    let answers_pings_only = |mut far: tokio::io::DuplexStream| {
+        tokio::spawn(async move {
+            far.read_exact(&mut [0u8; 2]).await.unwrap();
+            let mut conn = h2::server::handshake::<_>(far).await.unwrap();
+            let mut unanswered: Vec<(_, h2::server::SendResponse<bytes::Bytes>)> = Vec::new();
+            while let Some(Ok(stream)) = conn.accept().await {
+                unanswered.push(stream);
+            }
+        });
+    };
+    let (_client, dials) = after_an_unanswered_open(answers_pings_only).await;
+    assert_eq!(dials, 1);
+}

@@ -152,6 +152,17 @@ confirming it with a run.
 
 Concord already takes these from the references; keep them unless the reference moves.
 
+- [language-neutral] **HTTP/2 client liveness** follows the Go HTTP/2 clients mihomo runs: the idle timer restarts
+  on every frame read, and when it fires a PING goes out and the connection closes if it is not answered. gun, XHTTP
+  and MASQUE run on `metacubex/http v0.1.8` (`h2_bundle.go:9572-9580`), h2mux's sing-mux `v0.3.12` on
+  `golang.org/x/net v0.35.0` (`http2/transport.go:2221-2230`, `:916-929`). A h2mux stream whose response misses the
+  open timeout stays counted against its session until the peer answers a PING sent with the reset (x/net
+  `:1670-1699`, `:3008-3010`, counted at `:1105-1109`), so a session that answers nothing is not picked as idle;
+  that PING has no deadline of its own. A stream its owner drops is not counted ("Deliberate Differences").
+  `h2io::tests::a_ping_waits_a_full_interval_after_the_last_frame_read`,
+  `singmux::tests::a_session_that_answers_neither_an_open_nor_a_ping_is_not_picked_again` and
+  `singmux::tests::a_session_that_answers_the_ping_after_an_unanswered_open_is_reused` hold it.
+
 - [language-neutral] **mieru session segments under TCP fragmentation** are each written alone, split, before the next
   segment is stamped (`enfein/mieru/v3 v3.38.1` `pkg/protocol/underlay_stream.go:612-656`), the client's
   opening one included; `a_first_writes_open_segment_alone_is_fragmented` holds it.
@@ -859,6 +870,7 @@ Concord already takes these from the references; keep them unless the reference 
 
 | Area | Kind | Reference and reason | Measurement |
 |---|---|---|---|
+| h2mux slot of a stream its owner drops | language-neutral | mihomo's sing-mux `v0.3.12` cancels a stream's request when the stream closes (`h2mux_conn.go:64-70`), and `golang.org/x/net v0.35.0` then counts it against the session until a PING is answered, unless the peer had already ended it (`http2/transport.go:1670-1699`). sing-box's sing-mux (`caf09fe32475`) and sing-mux's main branch (`9cdc0254e52b`) count no reset stream: the pool picks by its own tally, which drops as a stream closes (`client.go:204`, `:224-226`; main `:238`, `:284-286`). Concord counts only a stream reset for missing the open timeout: with the default options a session takes a new stream only while it has none, so counting every close would dial a new session for a stream that follows one within a round trip, and a stream that waits out the open timeout still finds a silent session. A caller that gives up sooner counts nothing, so a session gone silent is picked again until the idle check closes it, 45 s after its last read. Where Concord does send the PING, h2 writes it ahead of the RST_STREAM, control frames going first (`vendor/h2/src/proto/connection.rs:317-318`), where x/net writes it after; its answer is read only as a sign of life. Nor does Concord stop counting after an answered PING until a HEADERS or DATA frame arrives (`rstStreamPingsBlocked`, `:403-411`, `:1689-1691`): that works around the PING limit of gRPC servers, and a h2mux peer is sing-mux's `golang.org/x/net` server, which answers every PING (`http2/server.go:1637-1659`). `a_stream_its_owner_drops_frees_its_slot_at_once` holds it. | None (behaviour, no performance effect) |
 | TUN IPv6 fragment length | language-neutral | Concord rejects an IPv6 fragment with the M flag set and a payload length that is not a multiple of eight octets, as RFC 8200 §4.5 requires. sing-tun `611d83b7` does not make that check (`flow_parse.go:71-89`, `stack_go_engine.go:898-913,969-996`). IPv4 follows sing-tun without this length check. `only_ipv6_requires_aligned_nonfinal_fragment_length` holds the distinction. | None (behaviour, no performance effect) |
 | TUN device backpressure | language-neutral | For queued plain TCP data only, Concord on Linux and Android first tries a nonblocking write. If the kernel refuses it, the driver releases the pool slot, retains the frame, and waits for writability for up to 3.75 ms, the single-frame bound of the fixed sleeps in sing-tun's Linux `writeData` (`stack_go_io_linux.go:375-402`). A timed-out frame is left to existing TCP recovery. The existing FIFO send order applies, and zero batch progress retains the batch. | Earlier Linux ARM64 retry candidate, three direct single-stream TUN runs: 52.501 to 52.369 Gbit/s. |
 | TUN local reply admission | language-neutral | UDP DNS write-back and ICMP echo can also be discarded when Concord's bounded transmit pool cannot admit the reply. For fragmented DNS replies, all slots are reserved before publishing any fragment. sing-tun `611d83b7` submits DNS and echo directly to the platform (`stack_go_io.go:74-88`, `stack_go_engine.go:1076-1098`). The extra local admission point bounds memory without a waiter for these client-retryable replies. `a_local_reply_drops_when_the_whole_datagram_will_not_fit` holds the pool behaviour. | None (behaviour, no performance effect) |

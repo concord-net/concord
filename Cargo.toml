@@ -316,6 +316,11 @@ opt-level = 3
 [profile.release.package.ruzstd]
 opt-level = 3
 
+# QuickJS runs the MITM scripts; 2 takes 30-40 % off their JSON and regex work on Android arm64
+# for ~320 KiB.
+[profile.release.package.rquickjs-sys]
+opt-level = 2
+
 [patch.crates-io]
 cpufeatures = { path = "vendor/cpufeatures" }
 gotatun = { path = "vendor/gotatun" }

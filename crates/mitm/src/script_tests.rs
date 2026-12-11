@@ -585,6 +585,133 @@ async fn a_request_script_reads_a_gzip_body_an_unmatched_rewrite_collected() {
     assert_eq!(*lock(&seen), b"original");
 }
 
+fn gzipped(plain: &[u8]) -> Vec<u8> {
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    std::io::Write::write_all(&mut gz, plain).unwrap();
+    gz.finish().unwrap()
+}
+
+#[tokio::test]
+async fn a_compressed_body_goes_on_as_it_came_unless_a_script_changes_it() {
+    let plain = "compressible ".repeat(64).into_bytes();
+    let wire = gzipped(&plain);
+    let acts = sync_program(|invocation| {
+        let request = invocation.request.as_ref().unwrap();
+        let (header, body) = match &invocation.response {
+            Some(response) => (&response.header, &response.body),
+            None => (&request.header, &request.body),
+        };
+        let body = body.as_ref().unwrap().to_vec();
+        let mut result = ScriptResult::default();
+        match request.url.rsplit_once('?').unwrap().1 {
+            "nothing" => {}
+            "echo" => (result.header, result.body) = (Some(header.clone()), Some(body)),
+            "headers" => {
+                let mut header = header.clone();
+                header.insert("X-Added".into(), vec!["yes".into()]);
+                result.header = Some(header);
+            }
+            "fails" => return Err(ScriptError("fails".into())),
+            _ => result.body = Some([body.as_slice(), b"changed"].concat()),
+        }
+        Ok(result)
+    });
+    let handler: Handler = {
+        let wire = wire.clone();
+        Arc::new(move |_| Reply {
+            status: 200,
+            headers: vec![("Content-Encoding".into(), "gzip".into())],
+            body: wire.clone(),
+        })
+    };
+    let server = start_server(true, &["http/1.1"], handler).await;
+    let rig = scripted_on(&server, vec![("acts", acts)]);
+    let errors = rig
+        .config(config(json!([
+            r"Q = type=http-request,pattern=^https://example\.test/,requires-body=1,script-path=acts.js",
+            r"R = type=http-response,pattern=^https://example\.test/,requires-body=1,script-path=acts.js",
+        ])))
+        .await;
+    assert!(errors.is_empty(), "{errors:?}");
+    let changed = [plain.as_slice(), b"changed"].concat();
+    let mut client = rig.client().await;
+    for case in ["nothing", "echo", "headers", "fails", "changes"] {
+        let request = client
+            .request(
+                "POST",
+                &format!("/p?{case}"),
+                &[("Content-Encoding", "gzip")],
+                "",
+            )
+            .map(|_| http_body_util::Full::new(bytes::Bytes::from(wire.clone())));
+        let answer = client.send(request).await.unwrap();
+        let sent = server.requests().pop().unwrap();
+        let (body, coding) = match case {
+            "changes" => (&changed, ""),
+            _ => (&wire, "gzip"),
+        };
+        let length = body.len().to_string();
+        let sent_coding = sent.headers.get("content-encoding");
+        assert_eq!(&sent.body, body, "{case}: request");
+        assert_eq!(sent.headers["content-length"], length, "{case}: request");
+        assert_eq!(
+            sent_coding.map_or("", |it| it.to_str().unwrap()),
+            coding,
+            "{case}: request"
+        );
+        assert_eq!(&answer.body, body, "{case}: response");
+        assert_eq!(answer.header("content-length"), length, "{case}: response");
+        assert_eq!(
+            answer.header("content-encoding"),
+            coding,
+            "{case}: response"
+        );
+        if case == "headers" {
+            assert_eq!(sent.headers["x-added"], "yes");
+            assert_eq!(answer.header("x-added"), "yes");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_compressed_body_keeps_the_coding_the_sender_may_send() {
+    let binary = gzipped(&[0xff; 64]);
+    let text = gzipped(b"text");
+    let handler: Handler = {
+        let (binary, text) = (binary.clone(), text.clone());
+        Arc::new(move |seen| {
+            let mut headers = vec![("Content-Encoding".into(), "gzip".into())];
+            let body = if seen.path == "/binary" {
+                binary.clone()
+            } else {
+                headers.push(("Connection".into(), "Content-Encoding".into()));
+                text.clone()
+            };
+            Reply {
+                status: 200,
+                headers,
+                body,
+            }
+        })
+    };
+    let server = start_server(true, &["http/1.1"], handler).await;
+    let idle = sync_program(|_| Ok(ScriptResult::default()));
+    let rig = scripted_on(&server, vec![("idle", idle)]);
+    let errors = rig
+        .config(config(json!([
+            r"R = type=http-response,pattern=^https://example\.test/,requires-body=1,script-path=idle.js",
+        ])))
+        .await;
+    assert!(errors.is_empty(), "{errors:?}");
+    let mut client = rig.client().await;
+    let unrun = client.get("/binary").await;
+    assert_eq!(unrun.header("content-encoding"), "gzip");
+    assert_eq!(unrun.body, binary, "a text script cannot take it");
+    let hop = client.get("/hop").await;
+    assert_eq!(hop.header("content-encoding"), "");
+    assert_eq!(hop.body, b"text", "a coding Connection names is not sent");
+}
+
 #[tokio::test]
 async fn a_request_script_that_read_the_body_frames_it_by_what_it_returns() {
     let program = sync_program(|_| {
@@ -610,20 +737,20 @@ async fn a_request_script_that_read_the_body_frames_it_by_what_it_returns() {
 }
 
 #[tokio::test]
-async fn a_body_decoded_for_a_script_that_fails_is_sent_decoded_and_framed_as_such() {
+async fn a_body_decoded_for_a_script_that_fails_goes_on_as_it_came() {
     let skipped = sync_program(|invocation| {
         assert!(invocation.input_pool.is_some(), "its input is not charged");
         Err(ScriptError("the MITM memory budget is full".into()))
     });
-    let handler: Handler = Arc::new(|_| {
-        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-        std::io::Write::write_all(&mut gz, &[b'a'; 400]).unwrap();
-        Reply {
+    let wire = gzipped(&[b'a'; 400]);
+    let handler: Handler = {
+        let wire = wire.clone();
+        Arc::new(move |_| Reply {
             status: 200,
             headers: vec![("Content-Encoding".into(), "gzip".into())],
-            body: gz.finish().unwrap(),
-        }
-    });
+            body: wire.clone(),
+        })
+    };
     let server = start_server(true, &["http/1.1"], handler).await;
     let mut runtime = FakeRuntime::default();
     runtime.0.insert("skip".into(), skipped);
@@ -638,9 +765,9 @@ async fn a_body_decoded_for_a_script_that_fails_is_sent_decoded_and_framed_as_su
         .await
         .unwrap();
     let answer = client.get("/p").await;
-    assert_eq!(answer.body, vec![b'a'; 400]);
-    assert_eq!(answer.header("content-encoding"), "");
-    assert_eq!(answer.header("content-length"), "400");
+    assert_eq!(answer.body, wire);
+    assert_eq!(answer.header("content-encoding"), "gzip");
+    assert_eq!(answer.header("content-length"), wire.len().to_string());
 }
 
 #[tokio::test]

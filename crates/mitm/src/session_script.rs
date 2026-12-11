@@ -2,10 +2,10 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use concord_config::mitm::ScriptBodyMode;
-use http::header::HOST;
-use http::{HeaderMap, Method, StatusCode};
+use http::header::{CONTENT_ENCODING, HOST};
+use http::{HeaderMap, HeaderValue, Method, StatusCode};
 
-use crate::body::{BodyState, Coding, ExchangeBody, empty, failing};
+use crate::body::{BodyState, Coding, Content, ExchangeBody, empty, failing};
 use crate::capture::{AnsweredBy, PHASE_REQUEST, PHASE_RESPONSE};
 use crate::exchange::{
     Answer, OutRequest, RULE_SCRIPT, ReplyError, Sent, Target, has_response_body, set_length,
@@ -23,6 +23,37 @@ use crate::target::TargetUrl;
 struct ScriptBody {
     data: Bytes,
     trailers: Option<HeaderMap>,
+    encoded: Option<Encoded>,
+}
+
+/// A body that came encoded, kept beside the bytes a script reads of it: it goes on as it came
+/// unless the script changes them.
+struct Encoded {
+    wire: Bytes,
+    coding: HeaderValue,
+    decoded: Bytes,
+}
+
+impl Encoded {
+    /// `None` once the script has changed the body, which handing it back byte for byte
+    /// has not.
+    fn unchanged_by(self, returned: &mut Option<Vec<u8>>) -> Option<Self> {
+        if returned.as_deref() == Some(&self.decoded[..]) {
+            *returned = None;
+        }
+        returned.is_none().then_some(self)
+    }
+
+    /// A head that names a coding of its own, as a script's may, keeps the decoded bytes.
+    fn restore(self, headers: &mut HeaderMap, body: &mut ExchangeBody) {
+        if headers.contains_key(CONTENT_ENCODING) {
+            return;
+        }
+        headers.insert(CONTENT_ENCODING, self.coding);
+        let trailers = body.trailers().flatten().cloned();
+        body.replace(self.wire, trailers);
+        finalize_outbound_headers(headers, body);
+    }
 }
 
 fn non_empty(data: &Bytes) -> Option<Bytes> {
@@ -94,14 +125,19 @@ impl Session {
             body: None,
         };
         let mut buffered = None;
+        let mut encoded = None;
         if wants_body {
             let Some(read) = read else { return };
             request.body = non_empty(&read.data);
             buffered = Some(read.trailers);
+            encoded = read.encoded;
         }
         let mut invocation = self.base_invocation(target);
         invocation.request = Some(request);
-        let Some(result) = self.run_script(script, &host, invocation).await else {
+        let Some(mut result) = self.run_script(script, &host, invocation).await else {
+            if let Some(encoded) = encoded {
+                encoded.restore(&mut out.headers, &mut out.body);
+            }
             return;
         };
         target.cap.note(
@@ -122,7 +158,11 @@ impl Session {
             tracing::info!("[MITM] script {} answered a request to {host}", script.name);
             return;
         }
+        let encoded = encoded.and_then(|it| it.unchanged_by(&mut result.body));
         apply_request_script_result(out, target, script, &host, buffered, result);
+        if let Some(encoded) = encoded {
+            encoded.restore(&mut out.headers, &mut out.body);
+        }
     }
 
     pub(crate) async fn run_response_script(
@@ -137,7 +177,7 @@ impl Session {
             return Ok(());
         }
         let host = &sent.url.host;
-        let data_seen = if script.requires_body {
+        let mut data_seen = if script.requires_body {
             let read = self.buffer_for_script(script, host, &mut head.headers, body);
             let Some(read) = read.await else {
                 return Ok(());
@@ -146,6 +186,7 @@ impl Session {
         } else {
             None
         };
+        let encoded = data_seen.as_mut().and_then(|read| read.encoded.take());
         finalize_outbound_headers(&mut head.headers, body);
         let request = ScriptRequest {
             id: target.request_id(),
@@ -165,7 +206,10 @@ impl Session {
         let mut invocation = self.base_invocation(target);
         invocation.request = Some(request);
         invocation.response = Some(response);
-        let Some(result) = self.run_script(script, host, invocation).await else {
+        let Some(mut result) = self.run_script(script, host, invocation).await else {
+            if let Some(encoded) = encoded {
+                encoded.restore(&mut head.headers, body);
+            }
             return Ok(());
         };
         target.cap.note(
@@ -174,7 +218,14 @@ impl Session {
             &script.name,
             script.module.as_deref(),
         );
-        apply_response_script_result(head, body, &target.method, host, script, data_seen, result)
+        let encoded = encoded.and_then(|it| it.unchanged_by(&mut result.body));
+        apply_response_script_result(head, body, &target.method, host, script, data_seen, result)?;
+        if let Some(encoded) = encoded
+            && has_response_body(&target.method, head.status)
+        {
+            encoded.restore(&mut head.headers, body);
+        }
+        Ok(())
     }
 
     /// Reads the body for a script that requires it, or leaves it to go on and the script
@@ -225,12 +276,22 @@ impl Session {
             BodyState::Whole {
                 content,
                 trailers,
+                length,
                 lease,
-                ..
             } if content.bytes().len() as u64 <= cap => {
+                if script.body_mode == ScriptBodyMode::Text
+                    && std::str::from_utf8(content.bytes()).is_err()
+                {
+                    body.state = BodyState::Whole {
+                        content,
+                        trailers,
+                        length,
+                        lease,
+                    };
+                    return None;
+                }
                 *body.lease_mut() = lease;
-                let data = content.into_plain(headers);
-                finish_script_body(script, body, data, trailers)
+                Some(decode_for_script(content, headers, body, trailers))
             }
             state => {
                 body.state = state;
@@ -241,18 +302,35 @@ impl Session {
     }
 }
 
-/// Makes the decoded bytes the body that goes on, whether or not the script can take them.
-fn finish_script_body(
-    script: &Script,
+fn decode_for_script(
+    content: Content,
+    headers: &mut HeaderMap,
     body: &mut ExchangeBody,
-    data: Bytes,
     trailers: Option<HeaderMap>,
-) -> Option<ScriptBody> {
+) -> ScriptBody {
+    let came = match &content {
+        Content::Encoded { wire, .. } => {
+            // Not the fields as they came: `Connection` may name this one, and then it is
+            // never sent.
+            let mut sent = headers.clone();
+            remove_hop_by_hop(&mut sent);
+            let coding = sent.get(CONTENT_ENCODING).cloned();
+            coding.map(|coding| (wire.clone(), coding))
+        }
+        Content::Plain(_) => None,
+    };
+    let data = content.into_plain(headers);
     body.replace(data.clone(), trailers.clone());
-    if script.body_mode == ScriptBodyMode::Text && std::str::from_utf8(&data).is_err() {
-        return None;
+    let encoded = came.map(|(wire, coding)| Encoded {
+        wire,
+        coding,
+        decoded: data.clone(),
+    });
+    ScriptBody {
+        data,
+        trailers,
+        encoded,
     }
-    Some(ScriptBody { data, trailers })
 }
 
 fn apply_request_script_result(

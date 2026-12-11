@@ -21,8 +21,8 @@ pub(crate) const MAX_PARSE_DEPTH: usize = 128;
 /// 1024` and Apple Threading Programming Guide main-thread stack size).
 pub(crate) const JQ_THREAD_STACK_BYTES: usize = 8 * 1024 * 1024;
 
-/// Fitted to the parse trees `jaq-json` builds so that no shape measured comes out lighter than
-/// it is: a feed of small objects within 2 %, an array of integers at three times its weight.
+/// Fitted to `jaq-json`'s parse trees so that no shape measured comes out lighter than it is,
+/// the node of a single string aside: a feed of small objects within 2 %, integers at 3 times.
 const TREE_VALUE_BYTES: usize = 80;
 const TREE_OBJECT_BYTES: usize = 128;
 const TREE_MEMBER_BYTES: usize = 48;

@@ -167,3 +167,13 @@ Fixed MITM certificate and connection limits:
 - A decrypted HTTP/1.1 or HTTP/2 client connection is closed after `30 s` with no request under way; a request head still arriving counts as idle, so a client sending one slowly is closed too. HTTP/2 connections used to stay open up to `5 min` idle; a client opens a new one when it next sends a request.
 - A decrypted connection with a request under way is not closed for lack of progress, since a silent long poll or event stream looks the same as a stalled one. It holds its `max-sessions` slot until either side or MITM ends it; connections past the limit are relayed undecrypted.
 - `$httpClient` follows up to `20` redirects, as browsers do, turning only a `POST` into a `GET` on `301` and `302`; its `timeout` (default `5 s`) bounds the whole request, the upstream TLS handshake included. A `timeout` below `300` is in seconds, as in Surge; `300` or more is in milliseconds, as in Loon.
+
+MITM memory pressure levels, reported by the host through `core.setPressure` or raised by the memory watchdog; each
+level adds to the ones below it, and new work runs again once the level is back down. A level the host reports holds
+for 60 s from the last such report; a lower one, `0` included, does not lift it sooner.
+
+- `1`: no HTTP, cron or event script starts, nor one run by hand. An HTTP request or response goes on unchanged, a
+  cron or event run is skipped rather than put off, and a script run by hand answers with the reason. `SCRIPT` rules
+  and `dns` scripts run at every level, since skipping one could route around what it rejects.
+- `2`: bodies are not rewritten, and capture keeps none, dropping those it holds.
+- `3`: new connections are not intercepted.

@@ -13,7 +13,6 @@ use crate::exchange::{
 use crate::headers::{
     from_list, is_grpc, parse_header_list, remove_hop_by_hop, script_header, to_list, with_host,
 };
-use crate::limits::PRESSURE_NO_SCRIPTS;
 use crate::rewrite::finalize_outbound_headers;
 use crate::script::{Script, ScriptInvocation, ScriptRequest, ScriptResponse, ScriptResult};
 use crate::session::{Session, SessionDial};
@@ -40,12 +39,8 @@ fn script_answer(answer: ScriptResponse) -> Answer {
 }
 
 impl Session {
-    fn scripts_paused(&self) -> bool {
-        self.core.shared.pressure.level() >= PRESSURE_NO_SCRIPTS
-    }
-
     /// Leaves what it was to change as it was when the script fails, runs out
-    /// of time or finds no slot within its timeout.
+    /// of time, finds no slot within its timeout or is paused for memory.
     async fn run_script(
         &self,
         script: &Script,
@@ -79,7 +74,7 @@ impl Session {
         target: &mut Target,
         script: &Arc<Script>,
     ) {
-        if target.http1 || self.scripts_paused() {
+        if target.http1 || self.core.scripts_paused() {
             return;
         }
         let host = out.url.host.clone();
@@ -138,7 +133,7 @@ impl Session {
         target: &mut Target,
         script: &Arc<Script>,
     ) -> Result<(), ReplyError> {
-        if self.scripts_paused() {
+        if self.core.scripts_paused() {
             return Ok(());
         }
         let host = &sent.url.host;

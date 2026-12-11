@@ -11,6 +11,7 @@ use concord_common::intercept::{ConnInterceptor, InterceptFlow, Offer, UpstreamD
 use concord_common::mesh::Refused;
 use concord_common::sync::lock;
 use concord_common::{BoxStream, CoreEvent, EventSink, ScriptNotification};
+use concord_config::mitm::ScriptKind;
 use concord_tls::{ClientConfig, TlsError, TrustStore};
 use rustls::AlertDescription;
 use tokio::time::{Instant, timeout, timeout_at};
@@ -24,7 +25,7 @@ use crate::clienthello::{Alpn, ClientHello, Peeker, RECORD_TYPE_HANDSHAKE, peek_
 use crate::config::Config;
 use crate::cron::LocalClock;
 use crate::leave::{Authorization, Section};
-use crate::limits::{PRESSURE_RELAY, Pressure, ScriptPool};
+use crate::limits::{PRESSURE_NO_SCRIPTS, PRESSURE_RELAY, Pressure, ScriptPool};
 use crate::script::{Script, ScriptError, ScriptHost, ScriptInvocation, ScriptResult};
 use crate::session::{Scheme, Session};
 use crate::target::{HTTP_PORT, HTTPS_PORT};
@@ -289,6 +290,10 @@ impl Core {
         Some(SessionSlot { core: self.clone() })
     }
 
+    pub(crate) fn scripts_paused(&self) -> bool {
+        self.shared.pressure.level() >= PRESSURE_NO_SCRIPTS
+    }
+
     pub async fn invoke(
         &self,
         script: &Script,
@@ -298,6 +303,14 @@ impl Core {
         let Some(slot) = self.shared.script_pool.enter(script.timeout).await else {
             return Err(ScriptError("every script slot stayed taken".to_string()));
         };
+        // Asked with the slot held, so a script that waited for one does not start either. A
+        // `rule` or `dns` script runs regardless: skipping it could route around what it rejects.
+        let routes = matches!(script.kind, ScriptKind::Rule | ScriptKind::Dns);
+        if !routes && self.scripts_paused() {
+            return Err(ScriptError(
+                "scripts are paused, memory is short".to_string(),
+            ));
+        }
         invocation.name.clone_from(&script.name);
         invocation.path.clone_from(&script.path);
         invocation.kind = script.kind.name().to_string();

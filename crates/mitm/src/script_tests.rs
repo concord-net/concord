@@ -9,7 +9,7 @@ use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-use crate::limits::{PRESSURE_NO_BODIES, PRESSURE_NO_SCRIPTS, PRESSURE_RELAY};
+use crate::limits::{PRESSURE_NO_BODIES, PRESSURE_NO_SCRIPTS, PRESSURE_NONE, PRESSURE_RELAY};
 use crate::script::testkit::{FakeRuntime, sync_program};
 use crate::script::{
     EVENT_ENGINE_STARTED, EVENT_NETWORK_CHANGED, ScriptError, ScriptProgram, ScriptResponse,
@@ -2115,6 +2115,108 @@ async fn body_rewrite_to_script_handoff_respects_limits_buffer_and_pressure() {
     assert_eq!(lock(&seen).len(), count_before);
 }
 
+struct HoldProgram {
+    entered: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+    value: &'static str,
+}
+#[async_trait::async_trait]
+impl ScriptProgram for HoldProgram {
+    async fn run(
+        &self,
+        _inv: crate::script::ScriptInvocation,
+    ) -> Result<ScriptResult, ScriptError> {
+        self.entered.notify_one();
+        self.release.notified().await;
+        Ok(ScriptResult {
+            value: self.value.as_bytes().to_vec(),
+            ..ScriptResult::default()
+        })
+    }
+}
+
+#[tokio::test]
+async fn memory_pressure_pauses_task_scripts_but_not_rule_or_dns_ones() {
+    use concord_common::scripts::{DnsScriptAnswer, RuleScriptRequest};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let runs = Arc::new(AtomicUsize::new(0));
+    let counted = |value: &'static str| {
+        let runs = runs.clone();
+        sync_program(move |_| {
+            runs.fetch_add(1, Ordering::SeqCst);
+            Ok(ScriptResult {
+                value: value.as_bytes().to_vec(),
+                ..ScriptResult::default()
+            })
+        })
+    };
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let (server, rig) = scripted(vec![
+        ("task", counted("\"ran\"")),
+        ("rule", counted(r#"{"matched":true}"#)),
+        ("dns", counted(r#"{"address":"192.0.2.1"}"#)),
+        (
+            "hold",
+            Arc::new(HoldProgram {
+                entered: entered.clone(),
+                release: release.clone(),
+                value: "",
+            }),
+        ),
+    ])
+    .await;
+    let errors = rig
+        .config(json!({
+            "enable": true,
+            "limits": { "script-concurrency": 1 },
+            "script": [
+                "Task = type=generic, script-path=task.js",
+                "Rule = type=rule, script-path=rule.js",
+                "Dns = type=dns, script-path=dns.js",
+                "Hold = type=generic, script-path=hold.js",
+            ],
+        }))
+        .await;
+    assert!(errors.is_empty(), "{errors:?}");
+    let hooks = rig.mitm.script_hooks();
+    let request = RuleScriptRequest::default();
+
+    rig.mitm.set_pressure(PRESSURE_NO_SCRIPTS);
+    let output = rig.mitm.run_script("Task").await.unwrap();
+    assert!(output.error.contains("memory is short"), "{}", output.error);
+    assert_eq!(runs.load(Ordering::SeqCst), 0);
+    assert!(hooks.rule("Rule", &request).await);
+    assert_ne!(
+        hooks.dns("Dns", "example.test").await,
+        DnsScriptAnswer::Resolve
+    );
+    assert_eq!(runs.load(Ordering::SeqCst), 2);
+
+    rig.mitm.set_pressure(PRESSURE_NONE);
+    assert_eq!(rig.mitm.run_script("Task").await.unwrap().error, "");
+    assert_eq!(runs.load(Ordering::SeqCst), 3);
+
+    let engine = rig.mitm.engine().unwrap();
+    let holder = tokio::spawn(async move { engine.run_script("Hold").await });
+    entered.notified().await;
+    let engine = rig.mitm.engine().unwrap();
+    let waiter = tokio::spawn(async move { engine.run_script("Task").await });
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    rig.mitm.set_pressure(PRESSURE_NO_SCRIPTS);
+    release.notify_one();
+    holder.await.unwrap().unwrap();
+    let output = waiter.await.unwrap().unwrap();
+    assert!(
+        output.error.contains("memory is short"),
+        "it was already waiting for the slot: {:?}",
+        output.error
+    );
+    assert_eq!(runs.load(Ordering::SeqCst), 3);
+    drop(server);
+}
+
 #[tokio::test]
 async fn script_pool_shares_concurrency_and_per_slot_memory_across_all_kinds() {
     use concord_common::scripts::RuleScriptRequest;
@@ -2130,26 +2232,6 @@ async fn script_pool_shares_concurrency_and_per_slot_memory_across_all_kinds() {
             })
         })
     };
-
-    struct HoldProgram {
-        entered: Arc<tokio::sync::Notify>,
-        release: Arc<tokio::sync::Notify>,
-        value: &'static str,
-    }
-    #[async_trait::async_trait]
-    impl ScriptProgram for HoldProgram {
-        async fn run(
-            &self,
-            _inv: crate::script::ScriptInvocation,
-        ) -> Result<ScriptResult, ScriptError> {
-            self.entered.notify_one();
-            self.release.notified().await;
-            Ok(ScriptResult {
-                value: self.value.as_bytes().to_vec(),
-                ..ScriptResult::default()
-            })
-        }
-    }
 
     let http_entered = Arc::new(tokio::sync::Notify::new());
     let http_release = Arc::new(tokio::sync::Notify::new());
@@ -4244,7 +4326,7 @@ async fn gzip_unchanged_reuses_permit_for_script_and_request_script_101_is_rejec
 }
 
 #[tokio::test]
-async fn rest_topup_across_reload_shrink_does_not_wait_and_pressure_is_checked_once() {
+async fn rest_topup_across_reload_shrink_does_not_wait_and_rising_pressure_stops_the_script() {
     use tokio::net::TcpListener;
     use tokio::sync::Notify;
 
@@ -4378,7 +4460,7 @@ async fn rest_topup_across_reload_shrink_does_not_wait_and_pressure_is_checked_o
     assert_eq!(payload1, expected_96);
     assert!(eventually(|| engine1.core.shared.bodies.used() == 0).await);
 
-    // 2. Single pressure admission: pressure raised mid-body-read does NOT revoke an admitted script.
+    // 2. Pressure raised mid-body-read: the script does not start and the whole body goes on.
     let (mut client2, mitm_side2) = tokio::io::duplex(64 * 1024);
     let interceptor2 = rig.mitm.interceptor();
     let serve2 = tokio::spawn(async move {
@@ -4403,8 +4485,8 @@ async fn rest_topup_across_reload_shrink_does_not_wait_and_pressure_is_checked_o
         .unwrap()
         .unwrap();
     serve2.await.unwrap();
-    assert_eq!(script_runs.load(Ordering::SeqCst), 1);
-    assert_eq!(split_head(&wire2).1, b"hello-world+script");
+    assert_eq!(script_runs.load(Ordering::SeqCst), 0);
+    assert_eq!(split_head(&wire2).1, b"hello-world");
 
     h1_srv.await.unwrap();
 }

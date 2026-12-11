@@ -29,6 +29,7 @@ crate's directory, its `[patch.crates-io]` entry and its lines in `UPSTREAM.sha2
 | Crate | Change | Upstream | Route |
 |---|---|---|---|
 | boring | Read-only `SslRef` record-layer accessors | None | None planned: the change stays in the vendored copy |
+| cpufeatures | Runtime CPU feature detection on Windows aarch64 through `IsProcessorFeaturePresent` | RustCrypto/utils#1124 (open); none as of 0.3.2 or `master` `2fc6c859c8ae` | PR to RustCrypto/utils with the std-agreement test; drop the copy once a release detects Windows on aarch64 |
 | h3 | Bound frame and DATA read-ahead | hyperium/h3#344, `c916ed5a` (frame headers); #328 and #386 are related | Backport #344; propose the DATA-body extension to hyperium/h3 |
 | h3 | Opt-in draft-00 datagram SETTINGS for WARP | None | Propose the default-off client builder switch to hyperium/h3 |
 | h3 | Discard unknown frames as they arrive; bound HEADERS and SETTINGS before buffering | None; quic-go bounds both (`http3/frames.go:134`, `:182`) | Propose to hyperium/h3 with the decoder tests |
@@ -131,6 +132,7 @@ and a row that holds several fixes says which fix each revert or mutation took a
 | Crate | Change | Fixes | Serves | Numbers | Proof |
 |---|---|---|---|---|---|
 | boring | Read-only `SslRef` record-layer accessors | concord-tls needs a finished BoringSSL session's sequences, pending state and key block once per connection; the release has no safe accessor | BoringSSL-backed TLS nodes reach the native record engine without `unsafe` | none | API: `crates/tls/src/tests/boring_handoff.rs::record_sequences_count_the_records_each_side_sent_and_read`, `crates/tls/src/tests/boring_handoff.rs::a_tls12_key_block_is_sized_by_its_suite_and_shared_by_both_ends` |
+| cpufeatures | Runtime CPU feature detection on Windows aarch64 through `IsProcessorFeaturePresent` | The release answers `false` for every feature there, so `aes`, `polyval`, `sha1`, `sha2` and `keccak` run their software backends on a CPU that has the instructions | Shadowsocks and SSR AES stream ciphers, SS AES-CCM and GCM-SIV, SS-2022 UDP headers and VLESS encryption on Windows on Arm run on the AES instructions. Windows 11 ARM64 VM, microbenchmark of `aes` and `shadowsocks-crypto`, medians of 5 rounds, release against patched: AES-128 single block 126.8 to 8.5 ns, aes-128-ctr 325 to 13324 MB/s, aes-256-cfb 58 to 796 MB/s (Go 1.27.3: 8.2 ns, 13562 and 1117 MB/s) | Processor feature numbers 30, 64 and 65: (B) Go 1.27.3 `internal/cpu/cpu_windows.go:10-14`, used at `internal/cpu/cpu_arm64_windows.go:16-24`; Rust 1.100 `std_detect/src/detect/os/windows/aarch64.rs` maps `aes`, `sha2` and `sha3` to the same ones | Reverted: `vendor/cpufeatures/src/aarch64.rs::windows_detection_answers_as_std_does` fails with the detection reverted, on a Windows 11 ARM64 VM |
 | h3 | Bound frame and DATA read-ahead | Upstream polls QUIC before draining bytes it already holds, so read-ahead piles up unconsumed chunks and cursor walks go quadratic; a truncated finite DATA frame read as a clean end of stream (RFC 9114 §7.1) | Bounded memory and CPU on HTTP/3 downloads (xhttp over HTTP/3, MASQUE, the NaiveProxy outbound); a cut DATA frame is an error, not a silently short body. No measurement of the accumulation | none | Reverted, fix by fix: polling QUIC before draining the bytes already held (mutation m-poll-first) turned `crates/proxy/tests/h3_read_ahead.rs::h3_small_data_frames_do_not_accumulate_unconsumed_transport_chunks` and `crates/proxy/tests/h3_read_ahead.rs::h3_fragmented_data_frames_drain_buffered_bytes_before_reading_more` red; reading a cut DATA frame as a clean end (m-clean-end, upstream's own arm) turned `crates/proxy/tests/h3_read_ahead.rs::h3_truncated_data_payload_is_rejected_after_buffered_bytes` red |
 | h3 | Opt-in draft-00 datagram SETTINGS for WARP | Cloudflare WARP's MASQUE peer reads datagram support from the draft-00 setting, which stock h3 never sends | MASQUE CONNECT-IP to WARP. Live WARP is not measured | Setting `0x276` = 1: draft-ietf-masque-h3-datagram-00 (A) | API: `crates/proxy/tests/h3_settings.rs::h3_settings_legacy_switch_adds_the_exact_warp_setting_bytes`, `crates/proxy/tests/h3_settings.rs::h3_settings_without_legacy_match_unpatched_upstream_bytes` |
 | h3 | Discard unknown frames as they arrive; bound HEADERS and SETTINGS before buffering | An unauthenticated peer could make a Hysteria 2 listener buffer one frame as long as a varint allows | Hysteria 2 listener memory under hostile peers; an over-long request header block gets 431 and the connection stays | SETTINGS cap 8 KiB: quic-go `http3/frames.go:182` (B); HEADERS limit is the caller's `max_field_section_size` (quic-go `http3/frames.go:134`, `server_conn.go:123-129`, B) | Reverted, fix by fix: discarding unknown frames as they arrive (m-unknown-buffered) turned `vendor/h3/src/frame.rs::unknown_frame_is_discarded_as_it_arrives` red; the SETTINGS cap (m-settings-cap) and the HEADERS bound (m-headers-limit) each turned `vendor/h3/src/frame.rs::a_long_headers_or_settings_frame_is_refused_from_its_header` red, both run through xtask test-vendor; refusing an over-long header block from its length (m-431) turned `crates/proxy/src/server/hysteria2/tests.rs::a_header_block_over_the_limit_is_refused_from_its_length_and_the_connection_stays` red |
@@ -228,6 +230,15 @@ The package archive checksum is `7227623e47342428b893b9401d85cae09c4656aecaae524
   connection, when a finished BoringSSL handshake hands its keys and sequence numbers to the directional record layer
   (`crates/tls/src/boring_backend.rs` `record_state`). The release wraps none of them on `SslRef` (`get_shutdown` is
   on `SslStream` and takes `&mut self`), so tls otherwise needs `boring-sys` and `unsafe`. No upstream PR is planned.
+
+## cpufeatures 0.3.1
+
+The package archive checksum is `5ca28b0ae3115b884660db4118d803791fd6756b6e88f39c0f3f7859060d7566`.
+
+- `Cargo.lock`: registry lockfile omitted; the workspace uses its root lockfile.
+- `src/aarch64.rs`: on Windows, `new!` detects `aes`, `sha2` and `sha3` with `IsProcessorFeaturePresent` from
+  `kernel32` and answers `false` for `dit` and `sm4`, which Windows does not report. Every other target expands as in
+  the release. The Concord test holds the three answers to what `std::arch::is_aarch64_feature_detected!` says.
 
 ## gotatun 0.10.2
 

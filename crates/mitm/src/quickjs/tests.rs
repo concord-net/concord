@@ -2110,3 +2110,24 @@ async fn a_top_level_return_followed_by_bad_syntax_still_fails_with_the_bad_synt
     assert!(err.contains("SyntaxError"), "{err}");
     assert!(!err.contains("return not in a function"), "{err}");
 }
+
+#[test]
+fn one_load_at_a_time_compiles_its_scripts_two_at_once_and_keeps_their_order() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let (running, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let load = || {
+        super::compile_on_threads(&[0, 1, 2, 3, 4, 5], |&n| {
+            most.fetch_max(running.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(30));
+            running.fetch_sub(1, Ordering::SeqCst);
+            n * 10
+        })
+    };
+    std::thread::scope(|scope| {
+        let other = scope.spawn(load);
+        assert_eq!(load(), [0, 10, 20, 30, 40, 50]);
+        assert_eq!(other.join().unwrap(), [0, 10, 20, 30, 40, 50]);
+    });
+    assert_eq!(most.load(Ordering::SeqCst), 2);
+}

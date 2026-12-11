@@ -135,7 +135,7 @@ under `mitm.limits` overrides the default; zero or less keeps it.
 | `script-concurrency` | `4` | Engine-wide script concurrency shared by HTTP, task, and hook scripts (Surge runs 2 at a time) |
 | `max-body-size` (`B`) | `10 MiB` | Surge's macOS `max-size` default; responses over `max-size` pass through untouched (original encoding and bytes) unless a module sets `max-size`. A request body rewrite follows Surge instead: it reads up to 32 MiB and the exchange fails past that, and a chunked or `Expect: 100-continue` request is not rewritten |
 | `body-buffer` | `80 MiB` (`2 * C * B`) | Shared request/response body permit pool |
-| `script-memory` | `480 MiB` (`12 * C * B`) | Total live QuickJS heap pool; per-slot runtime limit is `script-memory / script-concurrency` (`12 * B`, `120 MiB`). Scripts are compiled to bytecode as a config loads, outside this pool, one compile runtime at a time (capped at the candidate single-slot size, from trusted user-installed modules) |
+| `script-memory` | `480 MiB` (`12 * C * B`) | Total live QuickJS heap pool; per-slot runtime limit is `script-memory / script-concurrency` (`12 * B`, `120 MiB`). Scripts are compiled to bytecode as a config loads, outside this pool, at most two compile runtimes at a time (each capped at the candidate single-slot size, from trusted user-installed modules) |
 | `capture-entries` | `2000` | Maximum retained HTTP capture records |
 | `capture-bytes` | `64 MiB` | Capture body byte cap |
 | `certificate-cache` | `1024` | Forged leaf certificate LRU capacity |

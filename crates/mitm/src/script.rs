@@ -170,7 +170,23 @@ pub trait ScriptRuntime: Send + Sync {
         source: &[u8],
         memory_limit: usize,
     ) -> Result<Arc<dyn ScriptProgram>, CompileError>;
+
+    /// [Self::compile] for each name and source, in their order. A runtime may compile several
+    /// at once.
+    fn compile_all(
+        &self,
+        sources: &[(&str, &[u8])],
+        memory_limit: usize,
+    ) -> Vec<Result<Arc<dyn ScriptProgram>, CompileError>> {
+        sources
+            .iter()
+            .map(|(name, source)| self.compile(name, source, memory_limit))
+            .collect()
+    }
 }
+
+/// What one load compiled, by source hash: the program, or why there is none.
+pub(crate) type NewPrograms = Vec<([u8; 32], Result<Arc<dyn ScriptProgram>, CompileError>)>;
 
 /// Compiled once and run concurrently. The future must stop its work when it
 /// is dropped, which is how a timeout ends a script.
@@ -215,13 +231,46 @@ impl ScriptHost {
         self.generation.fetch_add(1, Ordering::AcqRel);
     }
 
+    /// Compiles every source `names` give that has no program yet, once each, into
+    /// `newly_compiled`, where [Self::compile] finds it.
+    pub(crate) fn compile_ahead<'a>(
+        &self,
+        names: impl Iterator<Item = &'a str>,
+        memory_limit: usize,
+        prepared: &PreparedResources,
+        newly_compiled: &mut NewPrograms,
+    ) {
+        let Some(runtime) = lock(&self.runtime).clone() else {
+            return;
+        };
+        let mut seen = HashSet::new();
+        let missing: Vec<(&str, Bytes, [u8; 32])> = names
+            .filter_map(|name| {
+                let (source, key) = prepared
+                    .consult_whole("script-path", name, &mut Vec::new())
+                    .ok()?;
+                (seen.insert(key) && !lock(&self.programs).contains_key(&key))
+                    .then_some((name, source, key))
+            })
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        let sources: Vec<(&str, &[u8])> = missing
+            .iter()
+            .map(|(name, source, _)| (*name, source.as_ref()))
+            .collect();
+        let compiled = runtime.compile_all(&sources, memory_limit);
+        newly_compiled.extend(missing.iter().map(|(_, _, key)| *key).zip(compiled));
+    }
+
     fn compile(
         &self,
         name: &str,
         files: &mut Vec<FileRecord>,
         memory_limit: usize,
         prepared: &PreparedResources,
-        newly_compiled: &mut Vec<([u8; 32], Arc<dyn ScriptProgram>)>,
+        newly_compiled: &mut NewPrograms,
     ) -> Result<(Arc<dyn ScriptProgram>, [u8; 32]), LineError> {
         let runtime = lock(&self.runtime)
             .clone()
@@ -230,24 +279,22 @@ impl ScriptHost {
         if let Some(program) = lock(&self.programs).get(&key).cloned() {
             return Ok((program, key));
         }
-        if let Some((_, program)) = newly_compiled.iter().find(|(k, _)| *k == key) {
-            return Ok((program.clone(), key));
+        if let Some((_, compiled)) = newly_compiled.iter().find(|(k, _)| *k == key) {
+            return Ok((compiled.clone()?, key));
         }
-        let program = runtime.compile(name, &source, memory_limit)?;
-        newly_compiled.push((key, program.clone()));
-        Ok((program, key))
+        let compiled = runtime.compile(name, &source, memory_limit);
+        newly_compiled.push((key, compiled.clone()));
+        Ok((compiled?, key))
     }
 
     /// Commits newly compiled programs and prunes stale entries only when a generation wins commit.
-    pub(crate) fn commit_programs(
-        &self,
-        newly_compiled: Vec<([u8; 32], Arc<dyn ScriptProgram>)>,
-        scripts: &[Arc<Script>],
-    ) {
+    pub(crate) fn commit_programs(&self, newly_compiled: NewPrograms, scripts: &[Arc<Script>]) {
         let keys: HashSet<&[u8; 32]> = scripts.iter().map(|script| &script.key).collect();
         let mut programs = lock(&self.programs);
-        for (key, program) in newly_compiled {
-            if keys.contains(&key) {
+        for (key, compiled) in newly_compiled {
+            if let Ok(program) = compiled
+                && keys.contains(&key)
+            {
                 programs.insert(key, program);
             }
         }
@@ -358,7 +405,7 @@ pub(crate) fn compile_script(
     files: &mut Vec<FileRecord>,
     memory_limit: usize,
     prepared: &PreparedResources,
-    newly_compiled: &mut Vec<([u8; 32], Arc<dyn ScriptProgram>)>,
+    newly_compiled: &mut NewPrograms,
 ) -> Result<Script, LineError> {
     let cron = match def.kind {
         ScriptKind::Cron => Some(CronSchedule::parse(&def.cronexp)?),
@@ -416,8 +463,8 @@ pub(crate) fn parse_script(
     )?;
     if !newly_compiled.is_empty() {
         let mut programs = lock(&host.programs);
-        for (key, program) in newly_compiled {
-            programs.insert(key, program);
+        for (key, compiled) in newly_compiled {
+            programs.insert(key, compiled.unwrap());
         }
     }
     Ok(script)
@@ -529,7 +576,7 @@ mod tests {
         {
             let mut programs = lock(&host.programs);
             for (k, p) in newly {
-                programs.insert(k, p);
+                programs.insert(k, p.unwrap());
             }
         }
         let mut newly2 = Vec::new();

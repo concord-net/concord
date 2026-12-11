@@ -880,3 +880,72 @@ async fn body_pool_is_shared_across_reloads_and_tightens_limit_without_overlap()
     drop(g2_permit);
     assert_eq!(engine2.core.shared.bodies.used(), 0);
 }
+
+#[derive(Default)]
+struct BatchRuntime {
+    inner: FakeRuntime,
+    batches: Arc<std::sync::Mutex<Vec<usize>>>,
+    alone: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl ScriptRuntime for BatchRuntime {
+    fn compile(
+        &self,
+        name: &str,
+        source: &[u8],
+        memory_limit: usize,
+    ) -> Result<Arc<dyn ScriptProgram>, crate::script::CompileError> {
+        self.alone.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.compile(name, source, memory_limit)
+    }
+
+    fn compile_all(
+        &self,
+        sources: &[(&str, &[u8])],
+        memory_limit: usize,
+    ) -> Vec<Result<Arc<dyn ScriptProgram>, crate::script::CompileError>> {
+        lock(&self.batches).push(sources.len());
+        sources
+            .iter()
+            .map(|(name, source)| self.inner.compile(name, source, memory_limit))
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn a_load_compiles_each_script_once_together_and_every_line_says_why_one_failed() {
+    let server = start_server(true, &["http/1.1"], echo()).await;
+    let mut runtime = BatchRuntime::default();
+    runtime.inner.0.insert("good".into(), adds("a"));
+    let (batches, alone) = (runtime.batches.clone(), runtime.alone.clone());
+    let rig = rig_for(&server, Some(Arc::new(runtime) as Arc<dyn ScriptRuntime>));
+    std::fs::create_dir_all(rig.resources()).unwrap();
+    std::fs::write(rig.resources().join("good.js"), "good").unwrap();
+    std::fs::write(rig.resources().join("bad.js"), "bad").unwrap();
+    let line = |name: &str, file: &str| {
+        format!(r"{name} = type=http-request,pattern=^https://{name}\.test/,script-path={file}")
+    };
+    let raw: RawConfig = serde_json::from_value(json!({
+        "enable": true,
+        "hostname": ["example.test"],
+        "script": [
+            line("a", "bad.js"),
+            line("b", "good.js"),
+            line("c", "bad.js"),
+            line("d", "good.js"),
+        ],
+    }))
+    .unwrap();
+
+    let errors = apply(&rig, MitmDef::read(&raw)).await.errors;
+
+    assert_eq!(*lock(&batches), [2]);
+    assert_eq!(alone.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(
+        errors
+            .iter()
+            .all(|error| error.contains("SyntaxError: bad")),
+        "{errors:?}"
+    );
+}

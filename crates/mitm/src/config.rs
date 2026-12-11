@@ -13,7 +13,7 @@ use crate::rules::{
     FileRecord, PreparedResources, ResourceDir, Rules, compile_body_rewrite,
     compile_header_rewrite, compile_map_local, compile_url_rewrite,
 };
-use crate::script::{ScriptHost, ScriptProgram, compile_script};
+use crate::script::{NewPrograms, ScriptHost, compile_script};
 use crate::sources::SourceList;
 use crate::view::{LineView, SourcesView};
 
@@ -179,7 +179,7 @@ fn read_hosts(list: &mut HostList, read: &Items<HostEntryDef>) -> LineRead {
 pub(crate) struct CompiledSection {
     pub config: Config,
     pub applied: Applied,
-    pub newly_compiled: Vec<([u8; 32], Arc<dyn ScriptProgram>)>,
+    pub newly_compiled: NewPrograms,
 }
 
 impl Config {
@@ -209,7 +209,7 @@ impl Config {
         env: &ParseEnv,
         compile_limit: usize,
         prepared: &PreparedResources,
-        newly_compiled: &mut Vec<([u8; 32], Arc<dyn ScriptProgram>)>,
+        newly_compiled: &mut NewPrograms,
         visit: &mut Visit<'_>,
     ) -> Resources {
         let runtime = env.scripts.generation();
@@ -242,6 +242,15 @@ impl Config {
                 items(read, view)
             },
         );
+        env.scripts.compile_ahead(
+            def.script.iter().filter_map(|line| match &line.read {
+                Read::Ok(script) => Some(script.path.as_str()),
+                Read::Err(_) => None,
+            }),
+            compile_limit,
+            prepared,
+            newly_compiled,
+        );
         let files = self.add_rules(def, env, compile_limit, prepared, newly_compiled, visit);
         Resources {
             dir: env.resources.path().to_path_buf(),
@@ -256,7 +265,7 @@ impl Config {
         env: &ParseEnv,
         compile_limit: usize,
         prepared: &PreparedResources,
-        newly_compiled: &mut Vec<([u8; 32], Arc<dyn ScriptProgram>)>,
+        newly_compiled: &mut NewPrograms,
         visit: &mut Visit<'_>,
     ) -> Vec<FileRecord> {
         let rules = &mut self.rules;

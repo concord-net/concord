@@ -340,7 +340,7 @@ fn unicode_case_folding_and_regex_set_match_linear_oracle() {
 #[test]
 fn non_http_scripts_are_excluded_from_http_indexes_and_hooks_take_first() {
     use crate::script::testkit::{host_with, sync_program};
-    use crate::script::{Script, ScriptKind, ScriptResult, compile_script};
+    use crate::script::{CheckedScript, Script, ScriptKind, ScriptResult};
     let dir = tempfile::tempdir().unwrap();
     let host = host_with(
         dir.path(),
@@ -352,7 +352,10 @@ fn non_http_scripts_are_excluded_from_http_indexes_and_hooks_take_first() {
         let prepared =
             crate::rules::PreparedResources::read_whole(&resources, "script-path", &def.path);
         std::sync::Arc::new(
-            compile_script(&def, &host, &mut Vec::new(), 0, &prepared, &mut Vec::new()).unwrap(),
+            CheckedScript::new(&def)
+                .unwrap()
+                .compile(&host, &mut Vec::new(), 0, &prepared, &mut Vec::new())
+                .unwrap(),
         )
     };
     let mut rules = Rules::default();

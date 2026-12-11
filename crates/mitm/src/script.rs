@@ -397,50 +397,75 @@ impl Script {
     }
 }
 
-/// A script line's script: its pattern and cron expression compiled, the file it names read
-/// from the resources directory and compiled by `host`.
-pub(crate) fn compile_script(
-    def: &ScriptDef,
-    host: &ScriptHost,
-    files: &mut Vec<FileRecord>,
-    memory_limit: usize,
-    prepared: &PreparedResources,
-    newly_compiled: &mut NewPrograms,
-) -> Result<Script, LineError> {
-    let cron = match def.kind {
-        ScriptKind::Cron => Some(CronSchedule::parse(&def.cronexp)?),
-        _ => None,
-    };
-    let limit = if def.kind.is_task() {
-        MAX_TASK_TIMEOUT
-    } else {
-        MAX_SCRIPT_TIMEOUT
-    };
-    let timeout = def.timeout.map_or(DEFAULT_SCRIPT_TIMEOUT, |seconds| {
-        Duration::from_secs_f64(seconds.min(limit.as_secs_f64()))
-    });
-    let pattern = def.pattern.as_deref().map(Pattern::new).transpose()?;
-    let conditions = HeadConditions::compile(&def.conditions)?;
-    let (program, key) = host.compile(&def.path, files, memory_limit, prepared, newly_compiled)?;
-    Ok(Script {
-        name: def.name.clone(),
-        path: def.path.clone(),
-        kind: def.kind,
-        pattern,
-        conditions,
-        requires_body: def.requires_body,
-        body_mode: def.body_mode,
-        full_header: def.full_header,
-        max_size: def.max_size,
-        cronexp: def.cronexp.clone(),
-        cron,
-        event: def.event.clone(),
-        timeout,
-        argument: def.argument.clone(),
-        program,
-        key,
-        module: None,
-    })
+/// A script line that nothing but its file can still refuse.
+pub(crate) struct CheckedScript<'a> {
+    def: &'a ScriptDef,
+    cron: Option<CronSchedule>,
+    pattern: Option<Pattern>,
+    conditions: HeadConditions,
+}
+
+impl<'a> CheckedScript<'a> {
+    pub(crate) fn new(def: &'a ScriptDef) -> Result<Self, LineError> {
+        let cron = match def.kind {
+            ScriptKind::Cron => Some(CronSchedule::parse(&def.cronexp)?),
+            _ => None,
+        };
+        let pattern = def.pattern.as_deref().map(Pattern::new).transpose()?;
+        let conditions = HeadConditions::compile(&def.conditions)?;
+        Ok(CheckedScript {
+            def,
+            cron,
+            pattern,
+            conditions,
+        })
+    }
+
+    pub(crate) fn path(&self) -> &'a str {
+        &self.def.path
+    }
+
+    /// The line's script, the file it names read from the resources directory and compiled by
+    /// `host`.
+    pub(crate) fn compile(
+        self,
+        host: &ScriptHost,
+        files: &mut Vec<FileRecord>,
+        memory_limit: usize,
+        prepared: &PreparedResources,
+        newly_compiled: &mut NewPrograms,
+    ) -> Result<Script, LineError> {
+        let def = self.def;
+        let limit = if def.kind.is_task() {
+            MAX_TASK_TIMEOUT
+        } else {
+            MAX_SCRIPT_TIMEOUT
+        };
+        let timeout = def.timeout.map_or(DEFAULT_SCRIPT_TIMEOUT, |seconds| {
+            Duration::from_secs_f64(seconds.min(limit.as_secs_f64()))
+        });
+        let (program, key) =
+            host.compile(&def.path, files, memory_limit, prepared, newly_compiled)?;
+        Ok(Script {
+            name: def.name.clone(),
+            path: def.path.clone(),
+            kind: def.kind,
+            pattern: self.pattern,
+            conditions: self.conditions,
+            requires_body: def.requires_body,
+            body_mode: def.body_mode,
+            full_header: def.full_header,
+            max_size: def.max_size,
+            cronexp: def.cronexp.clone(),
+            cron: self.cron,
+            event: def.event.clone(),
+            timeout,
+            argument: def.argument.clone(),
+            program,
+            key,
+            module: None,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -453,8 +478,7 @@ pub(crate) fn parse_script(
     let prepared =
         PreparedResources::read_whole(&ResourceDir::from_dir(resources), "script-path", &def.path);
     let mut newly_compiled = Vec::new();
-    let script = compile_script(
-        &def,
+    let script = CheckedScript::new(&def)?.compile(
         host,
         &mut Vec::new(),
         0,

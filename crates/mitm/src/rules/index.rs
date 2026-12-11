@@ -258,39 +258,24 @@ fn exact(hir: &Hir) -> Option<Vec<Vec<u8>>> {
     match hir.kind() {
         HirKind::Empty | HirKind::Look(_) => Some(vec![Vec::new()]),
         HirKind::Literal(literal) => Some(vec![literal.0.to_ascii_lowercase()]),
-        HirKind::Class(class) => {
+        HirKind::Class(Class::Unicode(class)) => {
             let mut found: Vec<Vec<u8>> = Vec::new();
-            match class {
-                Class::Unicode(class) => {
-                    for range in class.iter() {
-                        for c in range.start()..=range.end() {
-                            let mut buf = [0u8; 4];
-                            let bytes = c.encode_utf8(&mut buf).as_bytes().to_ascii_lowercase();
-                            if !found.contains(&bytes) {
-                                found.push(bytes);
-                                if found.len() > FEW {
-                                    return None;
-                                }
-                            }
-                        }
-                    }
-                }
-                Class::Bytes(class) => {
-                    for range in class.iter() {
-                        for b in range.start()..=range.end() {
-                            let lowered = b.to_ascii_lowercase();
-                            if !found.iter().any(|item| item.as_slice() == [lowered]) {
-                                found.push(vec![lowered]);
-                                if found.len() > FEW {
-                                    return None;
-                                }
-                            }
+            for range in class.iter() {
+                for c in range.start()..=range.end() {
+                    let mut buf = [0u8; 4];
+                    let bytes = c.encode_utf8(&mut buf).as_bytes().to_ascii_lowercase();
+                    if !found.contains(&bytes) {
+                        found.push(bytes);
+                        if found.len() > FEW {
+                            return None;
                         }
                     }
                 }
             }
             Some(found)
         }
+        // A byte class with members takes `(?-u)`, which a rule's regex refuses.
+        HirKind::Class(Class::Bytes(_)) => None,
         HirKind::Capture(capture) => exact(&capture.sub),
         HirKind::Repetition(repetition) if repetition.min == 0 && repetition.max == Some(1) => {
             let mut found = exact(&repetition.sub)?;

@@ -4,7 +4,9 @@ use std::sync::Arc;
 
 pub use concord_config::mitm::MitmSection as RawConfig;
 use concord_config::mitm::text::quote;
-use concord_config::mitm::{HostEntryDef, IssueKind, Items, LineError, MitmDef, MitmLine, Read};
+use concord_config::mitm::{
+    HostEntryDef, IssueKind, Items, LineError, MitmDef, MitmLine, Read, ScriptDef,
+};
 use serde::Serialize;
 
 use crate::hostlist::{HostList, hosts_view};
@@ -13,7 +15,7 @@ use crate::rules::{
     FileRecord, PreparedResources, ResourceDir, Rules, compile_body_rewrite,
     compile_header_rewrite, compile_map_local, compile_url_rewrite,
 };
-use crate::script::{NewPrograms, ScriptHost, compile_script};
+use crate::script::{CheckedScript, NewPrograms, ScriptHost};
 use crate::sources::SourceList;
 use crate::view::{LineView, SourcesView};
 
@@ -242,16 +244,15 @@ impl Config {
                 items(read, view)
             },
         );
-        env.scripts.compile_ahead(
-            def.script.iter().filter_map(|line| match &line.read {
-                Read::Ok(script) => Some(script.path.as_str()),
-                Read::Err(_) => None,
-            }),
+        let mut files = self.add_rules(def, prepared, visit);
+        files.extend(self.add_scripts(
+            &def.script,
+            env,
             compile_limit,
             prepared,
             newly_compiled,
-        );
-        let files = self.add_rules(def, env, compile_limit, prepared, newly_compiled, visit);
+            visit,
+        ));
         Resources {
             dir: env.resources.path().to_path_buf(),
             runtime,
@@ -262,10 +263,7 @@ impl Config {
     fn add_rules(
         &mut self,
         def: &MitmDef,
-        env: &ParseEnv,
-        compile_limit: usize,
         prepared: &PreparedResources,
-        newly_compiled: &mut NewPrograms,
         visit: &mut Visit<'_>,
     ) -> Vec<FileRecord> {
         let rules = &mut self.rules;
@@ -330,36 +328,61 @@ impl Config {
                 )
             },
         );
-        for line in &def.script {
-            let line_read = match &line.read {
-                Read::Err(err) => LineRead {
-                    view: None,
-                    error: Some(err.clone()),
-                    unread: true,
-                },
-                Read::Ok(script_def) => match compile_script(
-                    script_def,
-                    &env.scripts,
-                    &mut files,
-                    compile_limit,
-                    prepared,
-                    newly_compiled,
-                ) {
-                    Ok(mut script) => {
-                        script.module = line.origin.clone();
-                        let view = script.view();
-                        rules.scripts.push(Arc::new(script));
-                        LineRead {
-                            view: Some(view),
-                            error: None,
-                            unread: false,
-                        }
-                    }
-                    Err(err) => LineRead {
-                        view: None,
-                        error: Some(err),
+        files
+    }
+
+    /// Checks every line before compiling any file, so that the files of the lines that pass
+    /// compile together.
+    fn add_scripts(
+        &mut self,
+        lines: &[MitmLine<Read<ScriptDef>>],
+        env: &ParseEnv,
+        compile_limit: usize,
+        prepared: &PreparedResources,
+        newly_compiled: &mut NewPrograms,
+        visit: &mut Visit<'_>,
+    ) -> Vec<FileRecord> {
+        let checked: Vec<_> = lines
+            .iter()
+            .map(|line| match &line.read {
+                Read::Ok(def) => CheckedScript::new(def).map_err(|err| (err, false)),
+                Read::Err(err) => Err((err.clone(), true)),
+            })
+            .collect();
+        env.scripts.compile_ahead(
+            checked.iter().flatten().map(CheckedScript::path),
+            compile_limit,
+            prepared,
+            newly_compiled,
+        );
+        let mut files = Vec::new();
+        for (line, checked) in lines.iter().zip(checked) {
+            let script = checked.and_then(|checked| {
+                checked
+                    .compile(
+                        &env.scripts,
+                        &mut files,
+                        compile_limit,
+                        prepared,
+                        newly_compiled,
+                    )
+                    .map_err(|err| (err, false))
+            });
+            let line_read = match script {
+                Ok(mut script) => {
+                    script.module = line.origin.clone();
+                    let view = script.view();
+                    self.rules.scripts.push(Arc::new(script));
+                    LineRead {
+                        view: Some(view),
+                        error: None,
                         unread: false,
-                    },
+                    }
+                }
+                Err((error, unread)) => LineRead {
+                    view: None,
+                    error: Some(error),
+                    unread,
                 },
             };
             visit(

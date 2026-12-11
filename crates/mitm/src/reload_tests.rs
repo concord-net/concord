@@ -914,6 +914,11 @@ impl ScriptRuntime for BatchRuntime {
 
 #[tokio::test]
 async fn a_load_compiles_each_script_once_together_and_every_line_says_why_one_failed() {
+    use std::collections::BTreeMap;
+
+    use concord_config::mitm::module::{Environment, ModuleInput, read_module};
+    use concord_config::mitm::modules::{AppliedModule, ModuleSpec, compose};
+
     let server = start_server(true, &["http/1.1"], echo()).await;
     let mut runtime = BatchRuntime::default();
     runtime.inner.0.insert("good".into(), adds("a"));
@@ -922,6 +927,8 @@ async fn a_load_compiles_each_script_once_together_and_every_line_says_why_one_f
     std::fs::create_dir_all(rig.resources()).unwrap();
     std::fs::write(rig.resources().join("good.js"), "good").unwrap();
     std::fs::write(rig.resources().join("bad.js"), "bad").unwrap();
+    std::fs::write(rig.resources().join("unscheduled.js"), "unscheduled").unwrap();
+    std::fs::write(rig.resources().join("unmatched.js"), "unmatched").unwrap();
     let line = |name: &str, file: &str| {
         format!(r"{name} = type=http-request,pattern=^https://{name}\.test/,script-path={file}")
     };
@@ -933,19 +940,48 @@ async fn a_load_compiles_each_script_once_together_and_every_line_says_why_one_f
             line("b", "good.js"),
             line("c", "bad.js"),
             line("d", "good.js"),
+            "e = type=cron,cronexp=never,script-path=unscheduled.js",
         ],
     }))
     .unwrap();
+    // Reading a Quantumult X module leaves its script lines' regexes unchecked.
+    let text = r"^https://a\.test/( url script-response-body https://cdn.test/unmatched.js";
+    let none = BTreeMap::new();
+    let environment = Environment {
+        system: String::new(),
+        language: String::new(),
+    };
+    let module = AppliedModule {
+        spec: ModuleSpec::default(),
+        text: text.to_string(),
+        def: read_module(
+            text,
+            &ModuleInput {
+                arguments: &none,
+                attachments: &none,
+                environment: &environment,
+            },
+        ),
+        problem: None,
+        refused_rules: Vec::new(),
+    };
+    let section = compose(&MitmDef::read(&raw), &[module], |_| {
+        Some("unmatched.js".to_string())
+    });
 
-    let errors = apply(&rig, MitmDef::read(&raw)).await.errors;
+    let errors = apply(&rig, section).await.errors;
 
     assert_eq!(*lock(&batches), [2]);
     assert_eq!(alone.load(std::sync::atomic::Ordering::SeqCst), 0);
-    assert_eq!(errors.len(), 2, "{errors:?}");
-    assert!(
-        errors
-            .iter()
-            .all(|error| error.contains("SyntaxError: bad")),
-        "{errors:?}"
-    );
+    assert_eq!(errors.len(), 4, "{errors:?}");
+    let syntax = errors
+        .iter()
+        .filter(|error| error.contains("SyntaxError: bad"));
+    assert_eq!(syntax.count(), 2, "{errors:?}");
+    for refused in ["cron expression", "unmatched.js"] {
+        assert!(
+            errors.iter().any(|error| error.contains(refused)),
+            "{refused}: {errors:?}"
+        );
+    }
 }

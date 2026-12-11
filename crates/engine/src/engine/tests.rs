@@ -2510,3 +2510,15 @@ async fn a_rule_set_of_undeclared_behavior_serves_as_an_ip_list() {
     .await
     .expect("the file is read as ipcidr");
 }
+
+#[tokio::test]
+async fn inspecting_a_rule_set_names_its_type_and_compiles_nothing() {
+    let (engine, _, home) = running("rules:\n  - MATCH,DIRECT\n").await;
+    let rules = home.path().join("providers/rules");
+    std::fs::create_dir_all(&rules).unwrap();
+    std::fs::write(rules.join("ips"), "10.0.0.0/8\n").unwrap();
+    let info = engine.inspect_rule_set("ips", "").await.unwrap();
+    assert_eq!((info.behavior, info.format), ("ipcidr", "text"));
+    assert!(!rules.join("ips.mrs").exists());
+    assert!(engine.inspect_rule_set("../ips", "").await.is_err());
+}

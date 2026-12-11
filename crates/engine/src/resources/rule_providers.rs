@@ -26,6 +26,7 @@ use tokio_util::task::TaskTracker;
 
 use super::fetch::download_spilled_ok;
 use super::geo::{GEO_REPARSES, GeoUpdater};
+use super::rule_cache;
 use crate::error::{ResourceError, RuleLoadError};
 use crate::route::RouteCounters;
 
@@ -62,6 +63,8 @@ pub(crate) struct RuleProvider {
     updated_at: Mutex<Option<SystemTime>>,
     updating: Arc<AtomicBool>,
     gate: Arc<CacheGate>,
+    /// The compiled file of the source in force.
+    compiled: Mutex<Option<String>>,
 }
 
 pub(crate) fn behavior_of(behavior: RuleBehavior) -> Behavior {
@@ -185,6 +188,7 @@ impl RuleProviders {
                 updated_at: Mutex::new(None),
                 updating: Arc::default(),
                 gate: Arc::default(),
+                compiled: Mutex::new(None),
             }));
         }
         Ok(RuleProviders {
@@ -256,22 +260,64 @@ impl RuleProviders {
         &self,
         provider: &RuleProvider,
         source: Arc<Payload>,
+        compiled: Option<String>,
     ) -> Result<ParsedRuleSet, RuleLoadError> {
         let behavior = provider.def.behavior.map(behavior_of);
         let format: Option<RuleFormat> = provider.def.format;
         let read_limit = provider.limit();
         let mrs_limit = provider.mrs_inflate_limit();
-        let env = self.env.clone();
+        let (env, home) = (self.env.clone(), self.home.clone());
         tokio::task::spawn_blocking(move || {
             source
                 .with_bytes(read_limit, |bytes| {
-                    let format = format.map(Format::from);
-                    RuleSet::parse_provider(behavior, format, bytes, &env, mrs_limit)
+                    let cached = compiled
+                        .as_deref()
+                        .and_then(|name| rule_cache::load(&home, name, format, bytes, mrs_limit));
+                    match cached {
+                        Some(parsed) => Ok(parsed),
+                        None => RuleSet::parse_provider(
+                            behavior,
+                            format.map(Format::from),
+                            bytes,
+                            &env,
+                            mrs_limit,
+                        ),
+                    }
                 })
                 .map_err(RuleLoadError::from_io)?
                 .map_err(RuleLoadError::from)
         })
         .await?
+    }
+
+    /// Writes the compiled form of what was just published and removes the one it replaces,
+    /// without holding up the load.
+    fn keep_compiled(&self, provider: &RuleProvider, name: Option<String>) {
+        let replaced = std::mem::replace(&mut *lock(&provider.compiled), name.clone());
+        let unused = replaced.filter(|old| {
+            let holds = |other: &Arc<RuleProvider>| lock(&other.compiled).as_ref() == Some(old);
+            !self.list.iter().any(holds)
+        });
+        let (home, set) = (self.home.clone(), provider.handle.load().clone());
+        let limit = provider.mrs_inflate_limit();
+        tokio::task::spawn_blocking(move || {
+            if let Some(name) = name {
+                rule_cache::store(&home, &name, &set, limit);
+            }
+            if let Some(unused) = unused {
+                rule_cache::remove(&home, &unused);
+            }
+        });
+    }
+
+    fn prune_compiled(&self) {
+        let keep = self
+            .list
+            .iter()
+            .filter_map(|provider| lock(&provider.compiled).clone())
+            .collect();
+        let home = self.home.clone();
+        tokio::task::spawn_blocking(move || rule_cache::prune(&home, &keep));
     }
 
     /// mihomo's `Fetcher.loadBuf`: one body is parsed, written and published under the gate.
@@ -284,11 +330,12 @@ impl RuleProviders {
     ) -> Result<Refresh, RuleLoadError> {
         let body = Arc::new(body);
         let digest = body.sha256();
+        let compiled = rule_cache::file_name(&provider.def, &digest);
         let parsed = if *gate == Some(digest) {
             None
         } else {
             let parsed = self
-                .parse_repairing(|| self.parse(provider, body.clone()))
+                .parse_repairing(|| self.parse(provider, body.clone(), compiled.clone()))
                 .await?;
             Some(parsed)
         };
@@ -302,6 +349,7 @@ impl RuleProviders {
             }
             Some(parsed) => {
                 provider.publish(parsed);
+                self.keep_compiled(provider, compiled);
                 provider.set_updated_at(updated_at.unwrap_or_else(SystemTime::now));
                 self.route.moved();
                 Refresh::Updated
@@ -498,6 +546,9 @@ impl RuleProviders {
         tasks: &TaskTracker,
     ) {
         let loading = Arc::new(AtomicUsize::new(self.list.len()));
+        if self.list.is_empty() {
+            self.prune_compiled();
+        }
         for provider in self.list.clone() {
             let providers = self.clone();
             let stop = stop.clone();
@@ -541,31 +592,33 @@ impl RuleProviders {
                 Fetch::start(report)
             }
         };
-        let stale = match initial {
+        let (stale, retry) = match initial {
             Ok(stale) => {
                 fetch.finish(ResourcePhase::Updated);
-                stale
+                (stale, false)
             }
             Err(err) => {
                 tracing::error!("initial rule provider {} error: {err}", provider.def.name);
                 fetch.finish(ResourcePhase::Failed(err.to_string()));
-                if matches!(provider.def.source, RuleSource::Http(_)) && provider.def.interval > 0 {
-                    let interval = Duration::from_secs(u64::from(provider.def.interval));
-                    retry_until_loaded(interval, stop, || async {
-                        if self.pull_with_log(provider).await {
-                            Attempt::Loaded
-                        } else {
-                            Attempt::Retry
-                        }
-                    })
-                    .await;
-                }
-                false
+                let remote = matches!(provider.def.source, RuleSource::Http(_));
+                (false, remote && provider.def.interval > 0)
             }
         };
         // mihomo collects garbage once every provider it waits for has loaded.
         if loading.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.prune_compiled();
             tokio::task::spawn_blocking(concord_platform::release_free_memory);
+        }
+        if retry {
+            let interval = Duration::from_secs(u64::from(provider.def.interval));
+            retry_until_loaded(interval, stop, || async {
+                if self.pull_with_log(provider).await {
+                    Attempt::Loaded
+                } else {
+                    Attempt::Retry
+                }
+            })
+            .await;
         }
         if let Some(mut watch) = watch {
             loop {

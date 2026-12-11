@@ -39,32 +39,27 @@ pub(crate) enum RuleSetSource {
     Local(Arc<HomeDir>, PathBuf),
 }
 
-pub(crate) async fn compile_rule_set(
+/// Runs `read` over the source, telling it whether an empty set is acceptable: a download
+/// must hold something, a file the user keeps need not.
+pub(crate) async fn read_rule_set<T: Send + 'static>(
     source: RuleSetSource,
-) -> Result<
-    (
-        Option<concord_group::Spilled>,
-        concord_rules::CompiledRuleSet,
-    ),
-    Failure,
-> {
+    read: fn(&[u8], bool) -> Result<T, concord_rules::CompileSetError>,
+) -> Result<(Option<concord_group::Spilled>, T), Failure> {
     on_parse_stack(move || match source {
         RuleSetSource::Downloaded(spilled) => {
             let mapped = spilled
                 .bytes_bounded(concord_common::budget::DEFAULT_RESOURCE_LIMIT)
                 .map_err(Failure::from)?;
-            let compiled =
-                concord_rules::compile_rule_set(&mapped, false).map_err(Failure::RuleSet)?;
+            let value = read(&mapped, false).map_err(Failure::RuleSet)?;
             drop(mapped);
-            Ok((Some(spilled), compiled))
+            Ok((Some(spilled), value))
         }
         RuleSetSource::Local(home, path) => {
             let bytes = home
                 .read_bounded(path, concord_common::budget::DEFAULT_RESOURCE_LIMIT)
                 .map_err(Failure::from)?;
-            let compiled =
-                concord_rules::compile_rule_set(&bytes, true).map_err(Failure::RuleSet)?;
-            Ok((None, compiled))
+            let value = read(&bytes, true).map_err(Failure::RuleSet)?;
+            Ok((None, value))
         }
     })
     .await?
@@ -513,9 +508,12 @@ mod tests {
                 .is_some()
         );
         assert!(
-            compile_rule_set(RuleSetSource::Local(elevated_home.clone(), ok_yaml.clone()))
-                .await
-                .is_ok()
+            read_rule_set(
+                RuleSetSource::Local(elevated_home.clone(), ok_yaml.clone()),
+                concord_rules::compile_rule_set,
+            )
+            .await
+            .is_ok()
         );
 
         // Unprivileged embedded mode and Standalone mode keep external-path support.
@@ -560,9 +558,12 @@ mod tests {
             );
             assert!(configured_proxy(&elevated_home, bad, "p1").is_err());
             assert!(
-                compile_rule_set(RuleSetSource::Local(elevated_home.clone(), bad.clone()))
-                    .await
-                    .is_err()
+                read_rule_set(
+                    RuleSetSource::Local(elevated_home.clone(), bad.clone()),
+                    concord_rules::compile_rule_set,
+                )
+                .await
+                .is_err()
             );
         }
         assert!(

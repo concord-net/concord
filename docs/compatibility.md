@@ -188,6 +188,11 @@ only the core's user, the user it serves, administrators and the system may open
 permissions, such as FAT32, exFAT or some network shares, ignores that: the files are written all the same and every
 account that can read the volume can read them. The core warns of such a volume when it accepts the home directory.
 
+The core keeps domain rule sets that it read from text or YAML compiled in `rule-set-cache/` under the home
+directory, so the next start does not parse them again. A cached file is tied to the content of the source and to the
+build; a file an update replaces is removed, and so are those no loaded rule set uses once each of a configuration's
+rule sets has tried to load. The directory can be deleted at any time.
+
 ## Routing
 
 `rematch` outbounds support `target-rematch-name` and `target-sub-rule`, including empty strings that clear a
@@ -522,9 +527,9 @@ A rule provider may leave out `behavior` and `format`. mihomo requires `behavior
 `yaml`; Concord reads both from the content: the `.mrs` header, a `payload:` or `rules:` key, or else a text list.
 Lines that are rules make a `classical` set, unless they are all `DOMAIN` and `DOMAIN-SUFFIX` (a `domain` set) or all
 `IP-CIDR` (an `ipcidr` set). Bare lines make a `domain` or `ipcidr` set; a list that mixes the two matches both and is
-reported as `classical`. A download that starts with `<`, or a YAML document with neither key, is refused. Declared
-values are used as mihomo uses them. Inside a `classical` rule set, `RULE-SET` can only name a set that declares
-`behavior: domain` or `ipcidr`. `format: domain-set` is never inferred.
+reported as `classical`. When `format` is left out, content that starts with `<`, or a YAML mapping with neither key, is
+refused. Declared values are used as mihomo uses them. Inside a `classical` rule set, `RULE-SET` can only name a set
+that declares `behavior: domain` or `ipcidr`. `format: domain-set` is never inferred.
 
 MITM header and body rewrites take two conditions of Concord's own after the URL, beyond Surge's form:
 `request-head <re>`, and on an `http-response` rule `response-head <re>`. Each is matched against a head as Quantumult

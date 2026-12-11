@@ -16,6 +16,7 @@ use concord_common::{Address, FlowMeta, InboundInfo, InboundKind, Network, Route
 use concord_config::provider::{RuleBehavior, RuleFormat};
 
 pub use convert::{CompileSetError, CompiledRuleSet, SetInfo, compile_rule_set, dump_mrs};
+pub use detect::inspect_rule_set;
 
 use crate::domain_set::{DomainSet, DomainSetBuilder};
 use crate::error::FormatError;
@@ -115,6 +116,18 @@ pub struct RuleSet {
     count: usize,
     /// The format it was read from; `None` before the first load.
     format: Option<Format>,
+}
+
+/// The error is the warning to report for the entry.
+fn insert_domain(builder: &mut DomainSetBuilder, entry: &str) -> Result<(), String> {
+    if entry.contains('/') {
+        return Err(format!(
+            "skip invalid domain from rule provider: invalid domain {entry:?}: slash is not allowed"
+        ));
+    }
+    builder
+        .insert(entry)
+        .map_err(|err| format!("skip invalid domain from rule provider: {err}"))
 }
 
 /// A parsed set and the entries that were skipped.
@@ -223,15 +236,9 @@ impl RuleSet {
             Behavior::Domain => {
                 let mut builder = DomainSetBuilder::new();
                 for entry in entries {
-                    let entry = entry.as_ref();
-                    if entry.contains('/') {
-                        warnings.push(format!(
-                            "skip invalid domain from rule provider: invalid domain {entry:?}: slash is not allowed"
-                        ));
-                    } else if let Err(err) = builder.insert(entry) {
-                        warnings.push(format!("skip invalid domain from rule provider: {err}"));
-                    } else {
-                        count += 1;
+                    match insert_domain(&mut builder, entry.as_ref()) {
+                        Ok(()) => count += 1,
+                        Err(warning) => warnings.push(warning),
                     }
                 }
                 Body::Domain(builder.build())

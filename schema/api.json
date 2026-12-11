@@ -440,6 +440,17 @@
       }
     },
     {
+      "name": "ruleSet.inspect",
+      "kind": "unary",
+      "exec": "concurrent",
+      "params": {
+        "$ref": "#/$defs/RuleSetCompileParams"
+      },
+      "result": {
+        "$ref": "#/$defs/RuleSetInfo"
+      }
+    },
+    {
       "name": "geo.update",
       "kind": "unary",
       "exec": "concurrent",

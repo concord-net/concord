@@ -4,11 +4,13 @@ use std::borrow::Cow;
 
 use concord_common::cidr::IpCidrSet;
 
+use super::convert::{BareLine, YamlDocument};
 use super::{
-    Behavior, Body, Format, ParsedRuleSet, RuleSet, RuleSetError, convert, lines,
+    Behavior, Body, CompileSetError, Format, ParsedRuleSet, RuleSet, RuleSetError, SetInfo,
+    convert, insert_domain, lines,
 };
 use crate::domain_set::DomainSetBuilder;
-use crate::mrs;
+use crate::mrs::{self, MrsPayload};
 use crate::program::CompileEnv;
 
 /// The format of the content, with the entries when telling it took reading them all.
@@ -16,26 +18,34 @@ fn read_format(bytes: &[u8]) -> Result<(Format, Option<Vec<String>>), RuleSetErr
     if mrs::is_zstd(bytes) {
         return Ok((Format::Mrs, None));
     }
-    let Some(first) = first_line(bytes) else {
-        return Ok((Format::Text, None));
-    };
+    let first = first_line(bytes);
     // An error page must not replace a working set.
-    if first.starts_with('<') {
+    if first.as_ref().is_some_and(|line| line.starts_with('<')) {
         return Err(RuleSetError::InvalidFormat);
     }
-    let maps = first.starts_with('{')
-        || first.contains(": ")
-        || (first.ends_with(':') && !first.contains("::"));
+    if lines::has_head(bytes) {
+        if lines::yaml_items(bytes)?.next().is_some() {
+            return Ok((Format::Yaml, None));
+        }
+        // A flow sequence on the lines under the head has no item lines.
+        return Ok(match convert::yaml_document(bytes) {
+            YamlDocument::Entries(entries) => (Format::Yaml, Some(entries)),
+            _ => (Format::Yaml, None),
+        });
+    }
+    let maps = first.is_some_and(|line| {
+        line.starts_with('{')
+            || line.contains(": ")
+            || (line.ends_with(':') && !line.contains("::"))
+    });
     if !maps {
         return Ok((Format::Text, None));
     }
-    if lines::has_head(bytes) {
-        return Ok((Format::Yaml, None));
-    }
-    // A flow sequence such as `payload: [a, b]` has no head line to read item by item.
-    match convert::rule_set_entries(bytes) {
-        (Format::Yaml, entries) => Ok((Format::Yaml, Some(entries))),
-        _ => Err(RuleSetError::NoPayload),
+    // A text list can look like a mapping too, by a `: ` in a comment mihomo does not know.
+    match convert::yaml_document(bytes) {
+        YamlDocument::Entries(entries) => Ok((Format::Yaml, Some(entries))),
+        YamlDocument::OtherMapping => Err(RuleSetError::NoPayload),
+        YamlDocument::NotMapping => Ok((Format::Text, None)),
     }
 }
 
@@ -76,25 +86,20 @@ fn of_bare(entries: impl Iterator<Item = impl AsRef<str>>) -> Option<ParsedRuleS
     let mut count = 0usize;
     for entry in entries {
         let entry = entry.as_ref();
-        if entry.contains(',') {
-            return None;
-        }
-        if ips.add_str(entry)
-            || (convert::is_cidr(entry) && ips.add_str(&convert::as_prefix(entry)))
-        {
-            has_ips = true;
-            count += 1;
-            continue;
-        }
-        has_domains = true;
-        if entry.contains('/') {
-            warnings.push(format!(
-                "skip invalid domain from rule provider: invalid domain {entry:?}: slash is not allowed"
-            ));
-        } else if let Err(err) = domains.insert(entry) {
-            warnings.push(format!("skip invalid domain from rule provider: {err}"));
-        } else {
-            count += 1;
+        match BareLine::of(entry) {
+            BareLine::Rule => return None,
+            BareLine::Range(ip, bits) => {
+                ips.add_prefix(ip, bits);
+                has_ips = true;
+                count += 1;
+            }
+            BareLine::Domain => {
+                has_domains = true;
+                match insert_domain(&mut domains, entry) {
+                    Ok(()) => count += 1,
+                    Err(warning) => warnings.push(warning),
+                }
+            }
         }
     }
     ips.merge();
@@ -182,6 +187,55 @@ impl RuleSet {
         parsed.set.format = Some(format);
         Ok(parsed)
     }
+
+    /// The `.mrs` form of a domain set; `None` too when `from_compiled` could not read it back
+    /// under `mrs_inflate_limit`.
+    pub fn to_compiled(&self, mrs_inflate_limit: u64) -> Option<Vec<u8>> {
+        let Body::Domain(Some(set)) = &self.body else {
+            return None;
+        };
+        let compiled = mrs::encode(self.count as u64, &MrsPayload::Domain(set.clone()));
+        mrs::decode_bounded(&compiled, mrs::MrsBehavior::Domain, mrs_inflate_limit).ok()?;
+        Some(compiled)
+    }
+
+    /// What `to_compiled` wrote for `source`, standing in for a parse of it.
+    pub fn from_compiled(
+        compiled: &[u8],
+        format: Option<Format>,
+        source: &[u8],
+        mrs_inflate_limit: u64,
+    ) -> Option<ParsedRuleSet> {
+        let format = match format {
+            Some(format) => format,
+            None => read_format(source).ok()?.0,
+        };
+        let file =
+            mrs::decode_bounded(compiled, mrs::MrsBehavior::Domain, mrs_inflate_limit).ok()?;
+        let mut parsed = Self::from_mrs(file);
+        parsed.set.format = Some(format);
+        Some(parsed)
+    }
+}
+
+/// The behavior and format a provider that declares neither gets for `bytes`.
+pub fn inspect_rule_set(bytes: &[u8], allow_empty: bool) -> Result<SetInfo, CompileSetError> {
+    let (format, entries) = read_format(bytes).map_err(|_| CompileSetError::Invalid)?;
+    if format == Format::Mrs {
+        return Ok(convert::compile_rule_set(bytes, false)?.info);
+    }
+    let entries = match entries {
+        Some(entries) => entries,
+        None => entries_of(format, bytes).map_err(|_| CompileSetError::Invalid)?,
+    };
+    match convert::compile_entries(format, &entries, allow_empty) {
+        Ok(compiled) => Ok(compiled.info),
+        Err(CompileSetError::Mixed) => Ok(SetInfo {
+            behavior: Behavior::Classical,
+            format,
+        }),
+        Err(err) => Err(err),
+    }
 }
 
 #[cfg(test)]
@@ -233,7 +287,7 @@ mod tests {
         let domain_mrs = mrs_of(b"a.test\n+.b.test\n");
         let ip_mrs = mrs_of(b"10.0.0.0/8\n");
         type Case<'a> = (&'a [u8], Behavior, Format, &'a [&'a str], &'a [&'a str]);
-        let cases: [Case<'_>; 13] = [
+        let cases: [Case<'_>; 18] = [
             (
                 b"a.test\n+.b.test\n",
                 Domain,
@@ -295,6 +349,41 @@ mod tests {
             (&domain_mrs, Domain, Mrs, &["x.b.test"], &["c.test"]),
             (&ip_mrs, IpCidr, Mrs, &["10.1.1.1"], &["11.1.1.1"]),
             (b"", Classical, Text, &[], &["a.test"]),
+            (
+                b"\xEF\xBB\xBF10.0.0.0/8\r\n1.1.1.1\r\n",
+                IpCidr,
+                Text,
+                &["10.1.1.1", "1.1.1.1"],
+                &["8.8.8.8"],
+            ),
+            (
+                b"\xEF\xBB\xBFpayload:\r\n  - a.test\r\n",
+                Domain,
+                Yaml,
+                &["a.test"],
+                &[],
+            ),
+            (
+                b"%YAML 1.2\n---\npayload:\n  - a.test\n",
+                Domain,
+                Yaml,
+                &["a.test"],
+                &[],
+            ),
+            (
+                b"rules:\t# note\n  - DOMAIN,a.test\n",
+                Domain,
+                Yaml,
+                &["a.test"],
+                &[],
+            ),
+            (
+                b"payload:\n  [a.test, b.test]\n",
+                Domain,
+                Yaml,
+                &["a.test", "b.test"],
+                &[],
+            ),
         ];
         for (source, behavior, format, hits, misses) in cases {
             let shown = String::from_utf8_lossy(source);
@@ -310,6 +399,46 @@ mod tests {
             for query in misses {
                 assert!(!matches(&set, query), "{shown}: {query}");
             }
+            assert_eq!(
+                inspect_rule_set(source, true),
+                Ok(SetInfo { behavior, format }),
+                "{shown}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_list_whose_first_line_looks_like_yaml_is_still_read_as_text() {
+        for source in [
+            &b"; updated: 2026-01-01\nDOMAIN-SUFFIX,a.test\n"[..],
+            b"DOMAIN-SUFFIX,b.test // note: x\nDOMAIN-SUFFIX,a.test\n",
+        ] {
+            let set = read(None, None, source).unwrap().set;
+            assert_eq!(set.format(), Some(Format::Text));
+            assert!(matches(&set, "x.a.test"));
+            assert_eq!(
+                inspect_rule_set(source, false).map(|info| info.format),
+                Ok(Format::Text)
+            );
+        }
+    }
+
+    #[test]
+    fn a_byte_order_mark_costs_a_declared_list_no_entry() {
+        let set = read(
+            Some(Behavior::IpCidr),
+            Some(Format::Text),
+            b"\xEF\xBB\xBF10.0.0.0/8\r\n",
+        )
+        .unwrap()
+        .set;
+        assert!(matches(&set, "10.1.1.1"));
+    }
+
+    #[test]
+    fn a_list_with_no_usable_entry_is_reported_empty() {
+        for source in [&b"a/b\nc/d\n"[..], b"payload:\n  - a/b\n"] {
+            assert_eq!(inspect_rule_set(source, true), Err(CompileSetError::Empty));
         }
     }
 
@@ -324,7 +453,12 @@ mod tests {
             (b"message: rate limited\n", RuleSetError::NoPayload),
         ] {
             assert_eq!(read(None, None, source).err(), Some(error));
+            assert_eq!(
+                inspect_rule_set(source, false),
+                Err(CompileSetError::Invalid)
+            );
         }
+        assert_eq!(inspect_rule_set(b"", false), Err(CompileSetError::Empty));
     }
 
     #[test]
@@ -346,6 +480,31 @@ mod tests {
             Some(RuleSetError::InvalidFormat)
         );
         assert!(read(Some(Behavior::IpCidr), None, &domains).is_err());
+    }
+
+    #[test]
+    fn a_compiled_domain_set_reads_back() {
+        let source = b"+.a.test\nb.test\n";
+        let parsed = read(None, None, source).unwrap();
+        let compiled = parsed.set.to_compiled(LIMIT).unwrap();
+        assert!(parsed.set.to_compiled(16).is_none());
+        let back = RuleSet::from_compiled(&compiled, None, source, LIMIT)
+            .unwrap()
+            .set;
+        assert_eq!(
+            (back.behavior(), back.format(), back.count()),
+            (Behavior::Domain, Some(Format::Text), 2)
+        );
+        assert!(matches(&back, "x.a.test") && matches(&back, "b.test"));
+        assert!(!matches(&back, "x.b.test"));
+        assert!(RuleSet::from_compiled(b"torn", None, source, LIMIT).is_none());
+        assert!(
+            read(None, None, b"10.0.0.0/8\n")
+                .unwrap()
+                .set
+                .to_compiled(LIMIT)
+                .is_none()
+        );
     }
 
     #[test]

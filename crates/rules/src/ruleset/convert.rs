@@ -1,12 +1,13 @@
 //! `rule_set.compile` and `rule_set.dump`: text or YAML to `.mrs`, and `.mrs` back to text.
 
 use std::borrow::Cow;
+use std::net::IpAddr;
 
 use concord_common::budget::{BudgetExceeded, ByteBudget, DEFAULT_MRS_INFLATE_LIMIT};
 use concord_common::cidr::{IpCidrSet, parse_prefix};
 use serde_json::Value;
 
-use super::{Behavior, Format, lines};
+use super::{Behavior, Format, insert_domain, lines};
 use crate::domain_set::DomainSetBuilder;
 use crate::error::FormatError;
 use crate::mrs::{self, Mrs, MrsBehavior, MrsPayload};
@@ -73,30 +74,47 @@ fn yaml_string_list(value: &Value) -> Option<Option<Vec<String>>> {
     }
 }
 
-pub(super) fn rule_set_entries(buf: &[u8]) -> (Format, Vec<String>) {
-    if let Ok(text) = std::str::from_utf8(buf)
-        && let Ok(parsed) = concord_config::yaml::parse_document_plain(text)
-    {
-        let payload = match parsed.root.get("payload") {
-            Some(value) => yaml_string_list(value),
-            None => Some(None),
-        };
-        let rules = match parsed.root.get("rules") {
-            Some(value) => yaml_string_list(value),
-            None => Some(None),
-        };
-        if let (Some(payload), Some(rules)) = (payload, rules)
-            && (payload.is_some() || rules.is_some())
-        {
-            let entries = [payload, rules]
-                .into_iter()
-                .flatten()
-                .flatten()
-                .map(|entry| entry.trim().to_string())
-                .filter(|entry| !entry.is_empty())
-                .collect();
-            return (Format::Yaml, entries);
+pub(super) enum YamlDocument {
+    Entries(Vec<String>),
+    /// A mapping with no list under `payload` or `rules`.
+    OtherMapping,
+    NotMapping,
+}
+
+pub(super) fn yaml_document(buf: &[u8]) -> YamlDocument {
+    let Some(parsed) = std::str::from_utf8(buf)
+        .ok()
+        .and_then(|text| concord_config::yaml::parse_document_plain(lines::unmarked(text)).ok())
+    else {
+        return YamlDocument::NotMapping;
+    };
+    let payload = match parsed.root.get("payload") {
+        Some(value) => yaml_string_list(value),
+        None => Some(None),
+    };
+    let rules = match parsed.root.get("rules") {
+        Some(value) => yaml_string_list(value),
+        None => Some(None),
+    };
+    match (payload, rules) {
+        (Some(payload), Some(rules)) if payload.is_some() || rules.is_some() => {
+            YamlDocument::Entries(
+                [payload, rules]
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .map(|entry| entry.trim().to_string())
+                    .filter(|entry| !entry.is_empty())
+                    .collect(),
+            )
         }
+        _ => YamlDocument::OtherMapping,
+    }
+}
+
+fn rule_set_entries(buf: &[u8]) -> (Format, Vec<String>) {
+    if let YamlDocument::Entries(entries) = yaml_document(buf) {
+        return (Format::Yaml, entries);
     }
     let text = String::from_utf8_lossy(buf);
     (
@@ -105,8 +123,25 @@ pub(super) fn rule_set_entries(buf: &[u8]) -> (Format, Vec<String>) {
     )
 }
 
-pub(super) fn is_cidr(entry: &str) -> bool {
-    parse_prefix(entry).is_some() || entry.parse::<std::net::IpAddr>().is_ok()
+/// What a line is in a list that declares no behavior.
+pub(super) enum BareLine {
+    Rule,
+    Range(IpAddr, u8),
+    Domain,
+}
+
+impl BareLine {
+    pub(super) fn of(entry: &str) -> BareLine {
+        if entry.contains(',') {
+            BareLine::Rule
+        } else if let Some((ip, bits)) = parse_prefix(entry) {
+            BareLine::Range(ip, bits)
+        } else if let Ok(ip) = entry.parse::<IpAddr>() {
+            BareLine::Range(ip, if ip.is_ipv4() { 32 } else { 128 })
+        } else {
+            BareLine::Domain
+        }
+    }
 }
 
 /// A bare address as the prefix an IP set takes.
@@ -114,7 +149,7 @@ pub(super) fn as_prefix(entry: &str) -> Cow<'_, str> {
     if entry.contains('/') {
         return entry.into();
     }
-    match entry.parse::<std::net::IpAddr>() {
+    match entry.parse::<IpAddr>() {
         Ok(ip) => format!("{ip}/{}", if ip.is_ipv4() { 32 } else { 128 }).into(),
         Err(_) => entry.into(),
     }
@@ -126,14 +161,10 @@ pub(super) fn bare_kinds(
 ) -> Option<(bool, bool)> {
     let (mut domains, mut cidrs) = (false, false);
     for entry in entries {
-        let entry = entry.as_ref();
-        if entry.contains(',') {
-            return None;
-        }
-        if is_cidr(entry) {
-            cidrs = true;
-        } else {
-            domains = true;
+        match BareLine::of(entry.as_ref()) {
+            BareLine::Rule => return None,
+            BareLine::Range(..) => cidrs = true,
+            BareLine::Domain => domains = true,
         }
     }
     Some((domains, cidrs))
@@ -214,8 +245,8 @@ fn encode_keys(behavior: Behavior, keys: &[String]) -> Result<Vec<u8>, CompileSe
         Behavior::Domain => {
             let mut builder = DomainSetBuilder::new();
             let mut count = 0u64;
-            for line in lines.iter().filter(|l| !l.contains('/')) {
-                if builder.insert(line).is_ok() {
+            for line in &lines {
+                if insert_domain(&mut builder, line).is_ok() {
                     count += 1;
                 }
             }
@@ -260,6 +291,14 @@ pub fn compile_rule_set(buf: &[u8], allow_empty: bool) -> Result<CompiledRuleSet
         return Err(CompileSetError::Invalid);
     }
     let (format, entries) = rule_set_entries(buf);
+    compile_entries(format, &entries, allow_empty)
+}
+
+pub(super) fn compile_entries(
+    format: Format,
+    entries: &[String],
+    allow_empty: bool,
+) -> Result<CompiledRuleSet, CompileSetError> {
     if entries.is_empty() && allow_empty {
         return Ok(CompiledRuleSet {
             info: SetInfo {
@@ -269,7 +308,7 @@ pub fn compile_rule_set(buf: &[u8], allow_empty: bool) -> Result<CompiledRuleSet
             mrs: None,
         });
     }
-    let (behavior, keys) = classify(&entries)?;
+    let (behavior, keys) = classify(entries)?;
     let info = SetInfo { behavior, format };
     if behavior == Behavior::Classical {
         return Ok(CompiledRuleSet { info, mrs: None });

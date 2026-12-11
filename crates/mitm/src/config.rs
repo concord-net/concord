@@ -8,7 +8,7 @@ use concord_config::mitm::{HostEntryDef, IssueKind, Items, LineError, MitmDef, M
 use serde::Serialize;
 
 use crate::hostlist::{HostList, hosts_view};
-use crate::limits::{Limits, Resolve, script_slot_bytes};
+use crate::limits::{Limits, script_slot_bytes};
 use crate::rules::{
     FileRecord, PreparedResources, ResourceDir, Rules, compile_body_rewrite,
     compile_header_rewrite, compile_map_local, compile_url_rewrite,
@@ -390,18 +390,16 @@ pub(crate) struct PreparedCandidate {
 impl PreparedCandidate {
     pub(crate) fn prepare(
         def: MitmDef,
-        profile: crate::limits::LimitsProfile,
         env: &ParseEnv,
         inline_files: &std::collections::HashMap<String, Vec<u8>>,
     ) -> Self {
-        let resolved = def.limits.resolve_for(profile);
+        let resolved = crate::limits::resolve_limits(def.limits);
         let prepared = PreparedResources::read(&def, &env.resources, inline_files);
-        Self::prepare_with_resolved(def, profile, resolved, env, &prepared)
+        Self::prepare_with_resolved(def, resolved, env, &prepared)
     }
 
     pub(crate) fn prepare_with_resolved(
         def: MitmDef,
-        profile: crate::limits::LimitsProfile,
         resolved: Result<Limits, crate::limits::LimitError>,
         env: &ParseEnv,
         prepared: &PreparedResources,
@@ -419,7 +417,7 @@ impl PreparedCandidate {
                         kind: IssueKind::Syntax,
                         message: err.to_string(),
                     });
-                Limits::defaults_for(profile)
+                Limits::defaults()
             }
         };
         let mut config = Config::from_limits(&def, limits);
@@ -508,24 +506,11 @@ pub struct LineEntry {
 
 #[cfg(test)]
 pub fn check(raw: &RawConfig, env: &ParseEnv) -> Validation {
-    check_def_for(
-        &MitmDef::read(raw),
-        env,
-        crate::limits::LimitsProfile::current(),
-    )
+    check_def(&MitmDef::read(raw), env)
 }
 
 pub(crate) fn check_def(def: &MitmDef, env: &ParseEnv) -> Validation {
-    check_def_for(def, env, crate::limits::LimitsProfile::current())
-}
-
-pub(crate) fn check_def_for(
-    def: &MitmDef,
-    env: &ParseEnv,
-    profile: crate::limits::LimitsProfile,
-) -> Validation {
-    PreparedCandidate::prepare(def.clone(), profile, env, &std::collections::HashMap::new())
-        .validation
+    PreparedCandidate::prepare(def.clone(), env, &std::collections::HashMap::new()).validation
 }
 
 /// Upper-case hex pairs joined by colons.
@@ -589,17 +574,10 @@ mod tests {
     }
 
     fn parse_candidate(raw: RawConfig, env: &ParseEnv) -> (Config, Vec<String>) {
-        let candidate = PreparedCandidate::prepare(
-            MitmDef::read(&raw),
-            crate::limits::LimitsProfile::current(),
-            env,
-            &std::collections::HashMap::new(),
-        );
+        let candidate =
+            PreparedCandidate::prepare(MitmDef::read(&raw), env, &std::collections::HashMap::new());
         if let Some(issues) = candidate.validation.issues.get("limits") {
-            let mut config = Config::from_limits(
-                &MitmDef::default(),
-                Limits::defaults_for(crate::limits::LimitsProfile::current()),
-            );
+            let mut config = Config::from_limits(&MitmDef::default(), Limits::defaults());
             config.enable = false;
             return (
                 config,
@@ -640,12 +618,7 @@ mod tests {
             ..RawConfig::default()
         };
         let def = MitmDef::read(&raw);
-        let candidate = PreparedCandidate::prepare(
-            def,
-            crate::limits::LimitsProfile::current(),
-            &env,
-            &std::collections::HashMap::new(),
-        );
+        let candidate = PreparedCandidate::prepare(def, &env, &std::collections::HashMap::new());
         let errors = candidate.compiled.applied.errors(false);
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert!(errors[0].starts_with("map-local"), "{}", errors[0]);
@@ -663,12 +636,7 @@ mod tests {
         };
         let mut def = MitmDef::read(&raw);
         def.mark_origin(&"Sample (7)".into());
-        let candidate = PreparedCandidate::prepare(
-            def,
-            crate::limits::LimitsProfile::current(),
-            &env,
-            &std::collections::HashMap::new(),
-        );
+        let candidate = PreparedCandidate::prepare(def, &env, &std::collections::HashMap::new());
         let errors = candidate.compiled.applied.errors(false);
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert!(
@@ -837,12 +805,7 @@ mod tests {
         def.map_local[2].read.as_mut().unwrap().data = "enc.b64".into();
 
         let empty = std::collections::HashMap::new();
-        let candidate = PreparedCandidate::prepare(
-            def.clone(),
-            crate::limits::LimitsProfile::current(),
-            &env,
-            &empty,
-        );
+        let candidate = PreparedCandidate::prepare(def.clone(), &env, &empty);
         let applied = candidate.compiled.applied;
         let matches = |d: &MitmDef| {
             applied.compiles_from(d, &env, &PreparedResources::read(d, &env.resources, &empty))

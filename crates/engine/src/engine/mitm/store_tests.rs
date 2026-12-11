@@ -154,7 +154,6 @@ impl Rig {
             runtime: None,
             events: events_sink,
             tasks: tasks.clone(),
-            android: false,
         };
         let mitm = Arc::new(Mitm::new(env));
         Self {
@@ -176,7 +175,7 @@ impl Rig {
         let applied = Arc::new(Applied {
             section,
             modules,
-            limits: concord_mitm::default_limits(false),
+            limits: concord_mitm::Limits::defaults(),
             trust: TrustStore::from_parts(Vec::new(), &[], Vec::new()),
             tasks: self.tasks.clone(),
         });

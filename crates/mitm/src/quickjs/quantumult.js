@@ -1,4 +1,6 @@
 (function (global) {
+  // Taken before the script runs, which may put a polyfill in the global's place.
+  const Decoder = TextDecoder;
   global.$task = {
     fetch(request) {
       return new Promise((resolve, reject) => {
@@ -18,7 +20,7 @@
             reject({ error: String(error) });
             return;
           }
-          const body = new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes);
+          const body = new Decoder('utf-8', { ignoreBOM: true }).decode(bytes);
           resolve({ statusCode: response.status, headers: response.headers, body, bodyBytes: bytes.buffer });
         });
       });

@@ -726,13 +726,11 @@ mod tests {
 
     #[test]
     fn max_size_reaches_past_one_body_up_to_what_all_bodies_share() {
-        use crate::limits::{RawLimits, Resolve};
-
         let (_home, resources, host) = setup();
         let limits = Limits {
             max_body_size: 4 << 20,
             body_buffer: 32 << 20,
-            ..RawLimits::default().resolve().unwrap()
+            ..Limits::defaults()
         };
         let limit = |size: &str| {
             let line =

@@ -1629,6 +1629,34 @@ async fn a_quantumult_x_modules_body_script_runs_on_a_binary_response() {
     }
 }
 
+#[cfg(feature = "script")]
+#[tokio::test]
+async fn a_text_script_leaves_a_grpc_response_alone_though_it_is_utf8() {
+    let handler: Handler = Arc::new(|request| {
+        let kind = if request.path == "/grpc" {
+            "application/grpc"
+        } else {
+            "text/plain"
+        };
+        Reply {
+            status: 200,
+            headers: vec![("Content-Type".into(), kind.into())],
+            body: b"text".to_vec(),
+        }
+    });
+    let server = start_server(true, &["http/1.1"], handler).await;
+    let rig = rig_for(&server, None);
+    std::fs::create_dir_all(rig.resources()).unwrap();
+    std::fs::write(rig.resources().join("ran.js"), "$done({body: 'ran'})").unwrap();
+    rig.config(config(json!([
+        r"S = type=http-response,pattern=^https://example\.test/,requires-body=1,script-path=ran.js",
+    ])))
+    .await;
+    let mut client = rig.client().await;
+    assert_eq!(client.get("/plain").await.body, b"ran");
+    assert_eq!(client.get("/grpc").await.body, b"text");
+}
+
 #[tokio::test]
 async fn a_script_line_asks_for_full_header_mode() {
     let asked = Arc::new(std::sync::Mutex::new(None));
@@ -1650,8 +1678,7 @@ async fn a_script_line_asks_for_full_header_mode() {
 
 #[tokio::test]
 async fn max_size_minus_one_reads_a_body_past_the_engine_limit_for_one() {
-    let default_body =
-        crate::limits::Limits::defaults_for(crate::limits::LimitsProfile::Desktop).max_body_size;
+    let default_body = crate::limits::Limits::defaults().max_body_size;
     let big = vec![b'a'; usize::try_from(default_body).unwrap() + (1 << 20)];
     let handler: Handler = {
         let big = big.clone();
@@ -2165,7 +2192,7 @@ async fn script_pool_shares_concurrency_and_per_slot_memory_across_all_kinds() {
     ])
     .await;
 
-    // Default desktop mixed profile: C = 2, script-memory = 240 MiB -> 120 MiB per slot
+    // Defaults: C = 4, script-memory = 480 MiB -> 120 MiB per slot
     // across HTTP, task, and hook scripts (not divided by script-kind gate count).
     let errors = rig
         .config(json!({
@@ -2618,7 +2645,7 @@ async fn quickjs_runtime_enforces_per_slot_memory_share() {
 }
 
 #[tokio::test]
-async fn android_mitm_uses_android_defaults_and_rejects_invalid_limits() {
+async fn mitm_starts_on_its_default_limits_and_rejects_invalid_ones() {
     use concord_config::mitm::MitmDef;
     use concord_platform::HomeDir;
     use concord_tls::TrustStore;
@@ -2651,7 +2678,6 @@ async fn android_mitm_uses_android_defaults_and_rejects_invalid_limits() {
         runtime: Some(Arc::new(runtime)),
         events: Arc::new(Notices::default()),
         tasks: concord_common::Tasks::current(Default::default(), Default::default()),
-        android: true,
     });
     mitm.generate_certificate().unwrap();
     std::fs::create_dir_all(mitm.authority().resources_dir()).unwrap();
@@ -2666,7 +2692,7 @@ async fn android_mitm_uses_android_defaults_and_rejects_invalid_limits() {
     .unwrap();
     let tasks = concord_common::Tasks::current(Default::default(), Default::default());
     let def = MitmDef::read(&raw);
-    let limits = crate::resolve_limits(def.limits, true).unwrap();
+    let limits = crate::resolve_limits(def.limits).unwrap();
     let prepared = mitm
         .prepare(
             crate::PrepareTarget::from_def(
@@ -2683,19 +2709,19 @@ async fn android_mitm_uses_android_defaults_and_rejects_invalid_limits() {
     assert!(errors.is_empty(), "{errors:?}");
 
     let expected = Limits {
-        max_body_size: 1 << 20,
-        body_buffer: 4 << 20,
-        certificate_cache: 256,
-        max_sessions: 256,
-        script_concurrency: 2,
-        script_memory: 24 << 20,
-        capture_entries: 500,
-        capture_bytes: 16 << 20,
+        max_body_size: 10 << 20,
+        body_buffer: 80 << 20,
+        certificate_cache: 1024,
+        max_sessions: 0,
+        script_concurrency: 4,
+        script_memory: 480 << 20,
+        capture_entries: 2000,
+        capture_bytes: 64 << 20,
     };
     assert_eq!(mitm.engine().unwrap().core.config.limits, expected);
 
     let _ = mitm.run_script("Probe").await.unwrap();
-    assert_eq!(*lock(&observed), vec![12 << 20]);
+    assert_eq!(*lock(&observed), vec![120 << 20]);
 
     // Invalid limits (script pool too small) must be rejected by resolve_limits before prepare and keep
     // the active engine intact.
@@ -2708,7 +2734,7 @@ async fn android_mitm_uses_android_defaults_and_rejects_invalid_limits() {
     }))
     .unwrap();
     assert!(
-        crate::resolve_limits(MitmDef::read(&bad).limits, true).is_err(),
+        crate::resolve_limits(MitmDef::read(&bad).limits).is_err(),
         "a script pool below one byte a slot must be rejected"
     );
     assert_eq!(
@@ -2857,7 +2883,6 @@ async fn committed_background_compile_queues_behind_busy_slot_and_installs_after
         runtime: None,
         events: Arc::new(Notices::default()),
         tasks: tasks.clone(),
-        android: false,
     }));
     mitm.generate_certificate().unwrap();
     std::fs::create_dir_all(mitm.authority().resources_dir()).unwrap();
@@ -2887,7 +2912,7 @@ async fn committed_background_compile_queues_behind_busy_slot_and_installs_after
     .unwrap();
     let prepared = mitm
         .prepare(
-            crate::testing::target_from_def(MitmDef::read(&tiny_raw), false, mitm.current_trust()),
+            crate::testing::target_from_def(MitmDef::read(&tiny_raw), mitm.current_trust()),
             &tasks,
         )
         .await
@@ -2918,11 +2943,7 @@ async fn committed_background_compile_queues_behind_busy_slot_and_installs_after
     );
     let tiny_big_prep = mitm
         .prepare(
-            crate::testing::target_from_def(
-                MitmDef::read(&tiny_with_big),
-                false,
-                mitm.current_trust(),
-            ),
+            crate::testing::target_from_def(MitmDef::read(&tiny_with_big), mitm.current_trust()),
             &tasks,
         )
         .await
@@ -2948,7 +2969,7 @@ async fn committed_background_compile_queues_behind_busy_slot_and_installs_after
     .unwrap();
     let prepared = mitm
         .prepare(
-            crate::testing::target_from_def(MitmDef::read(&big_raw), false, mitm.current_trust()),
+            crate::testing::target_from_def(MitmDef::read(&big_raw), mitm.current_trust()),
             &tasks,
         )
         .await
@@ -2982,7 +3003,7 @@ async fn committed_background_compile_queues_behind_busy_slot_and_installs_after
     let prepared = tokio::time::timeout(
         Duration::from_secs(2),
         mitm.prepare(
-            crate::testing::target_from_def(MitmDef::read(&small_raw), false, mitm.current_trust()),
+            crate::testing::target_from_def(MitmDef::read(&small_raw), mitm.current_trust()),
             &tasks,
         ),
     )
@@ -3065,7 +3086,6 @@ async fn cancelled_compile_does_not_pollute_program_cache_or_overwrite_newer_gen
         })),
         events: Arc::new(Notices::default()),
         tasks: tasks.clone(),
-        android: false,
     }));
     std::fs::create_dir_all(mitm.authority().resources_dir()).unwrap();
     std::fs::write(mitm.authority().resources_dir().join("stale.js"), "stale").unwrap();
@@ -3084,7 +3104,7 @@ async fn cancelled_compile_does_not_pollute_program_cache_or_overwrite_newer_gen
         let trust = cancel_trust.clone();
         async move {
             mitm.prepare(
-                crate::testing::target_from_def(MitmDef::read(&gen1), false, trust),
+                crate::testing::target_from_def(MitmDef::read(&gen1), trust),
                 &tasks,
             )
             .await
@@ -3116,7 +3136,7 @@ async fn cancelled_compile_does_not_pollute_program_cache_or_overwrite_newer_gen
     let prepared2 = tokio::time::timeout(
         Duration::from_secs(2),
         mitm.prepare(
-            crate::testing::target_from_def(MitmDef::read(&gen2), false, fresh_trust.clone()),
+            crate::testing::target_from_def(MitmDef::read(&gen2), fresh_trust.clone()),
             &tasks,
         ),
     )
@@ -3438,7 +3458,6 @@ async fn wire_overflow_bypasses_noop_scripts_and_preserves_h1_h2_framing_trailer
         runtime: Some(Arc::new(CountNoopRuntime(script_runs.clone()))),
         events: Arc::new(Notices::default()),
         tasks: tasks.clone(),
-        android: false,
     });
     let info = mitm.generate_certificate().unwrap();
     let (_, pem) = x509_parser::pem::parse_x509_pem(info.pem.as_bytes()).unwrap();
@@ -3469,7 +3488,7 @@ async fn wire_overflow_bypasses_noop_scripts_and_preserves_h1_h2_framing_trailer
     .unwrap();
     let prepared = mitm
         .prepare(
-            crate::testing::target_from_def(MitmDef::read(&raw), false, mitm.current_trust()),
+            crate::testing::target_from_def(MitmDef::read(&raw), mitm.current_trust()),
             &tasks,
         )
         .await

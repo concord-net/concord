@@ -204,11 +204,11 @@ to the rules after them.
 `[Script]` as `<name> = type=rule,script-path=…`, whether it matches; the script reads Surge's `$request` and
 answers `$done({matched})`, and runs at most once per connection, or per request the MITM engine routes, however
 many rules name it. `requires-resolve` looks up the host first and passes every address found as `dnsResult`.
-Rule and `dns` scripts run two at a time, as Surge's JSC engine does, and wait for a turn within their `timeout`,
-five seconds unless the line sets one; a script that is missing, throws, runs out of time or answers no boolean does
-not match and is logged. A rule naming no declared script loads with a warning and never matches, a module's is
-left out with the reason, and a rule set leaves out its `SCRIPT` lines. Scripts run only while `mitm` is
-enabled, and the core's own connections, a script's requests among them, are not asked about.
+Rule and `dns` scripts share the `script-concurrency` slots, 4 by default, with other scripts and wait for one within
+their `timeout`, 5 s unless the line sets one; a script that is missing, throws, times out or answers
+no boolean does not match and is logged. A rule naming no declared script loads with a warning and
+never matches, a module's is left out with the reason, and a rule set leaves out its `SCRIPT` lines. Scripts run only
+while `mitm` is enabled, and the core's own connections, a script's requests among them, are not asked about.
 
 A `hosts` entry `script:<name>`, or a module's `[Host]` line `<domain> = script:<name>`, hands the name to the
 `dns` script declared as `<name> = type=dns,script-path=…`, as Surge's `[Host]` does. The script reads `$domain`
@@ -612,7 +612,8 @@ it came, `bodyBytes` counts. `body` is a string when the body is UTF-8 and a `Ui
 and gRPC bodies reach these scripts, as they reach a Surge script only with `binary-body-mode`. A script that also
 uses Surge's APIs runs as a Surge script and reads `body`, so one that expects bytes there is handed a string for a
 binary message that happens to be valid UTF-8, as a short protobuf message can be. `$task.fetch` answers with `body`
-and `bodyBytes`.
+and `bodyBytes`. A body script takes the whole body, so a streaming gRPC call that its pattern matches waits until
+the stream ends or passes the size limit; a pattern is best kept to calls that answer once.
 A Stash override (`.stoverride`) reads its `http` lists, `cron` scripts, `rules`, `rule-providers`,
 `script-providers`, `dns` and `hosts`, with `${args.name}` filled in as Stash's override arguments are, a lone
 reference keeping the argument's type. An `http.mitm` host without a port covers 443 only, as Stash's does, and

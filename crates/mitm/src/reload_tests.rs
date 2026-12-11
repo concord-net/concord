@@ -64,7 +64,7 @@ fn scripted(path: &str) -> serde_json::Value {
 }
 
 async fn prepare(rig: &Rig, def: MitmDef, tasks: &Tasks) -> PreparedMitm {
-    let target = crate::testing::target_from_def(def, false, rig.mitm.current_trust());
+    let target = crate::testing::target_from_def(def, rig.mitm.current_trust());
     rig.mitm.prepare(target, tasks).await.unwrap()
 }
 
@@ -291,7 +291,7 @@ async fn a_new_trust_store_replaces_an_unchanged_engine() {
     let prepared = rig
         .mitm
         .prepare(
-            crate::testing::target_from_def(MitmDef::read(&raw), false, new_trust),
+            crate::testing::target_from_def(MitmDef::read(&raw), new_trust),
             &tasks,
         )
         .await
@@ -813,11 +813,7 @@ async fn body_pool_is_shared_across_reloads_and_tightens_limit_without_overlap()
     let p1 = rig
         .mitm
         .prepare(
-            crate::testing::target_from_def(
-                MitmDef::read(&raw_gen1),
-                false,
-                rig.mitm.current_trust(),
-            ),
+            crate::testing::target_from_def(MitmDef::read(&raw_gen1), rig.mitm.current_trust()),
             &tasks,
         )
         .await
@@ -845,11 +841,7 @@ async fn body_pool_is_shared_across_reloads_and_tightens_limit_without_overlap()
     let p2 = rig
         .mitm
         .prepare(
-            crate::testing::target_from_def(
-                MitmDef::read(&raw_gen2),
-                false,
-                rig.mitm.current_trust(),
-            ),
+            crate::testing::target_from_def(MitmDef::read(&raw_gen2), rig.mitm.current_trust()),
             &tasks,
         )
         .await

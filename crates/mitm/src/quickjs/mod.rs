@@ -12,7 +12,7 @@ use concord_platform::HomeDir;
 use concord_tls::TrustStore;
 
 use crate::body_pool::BodyPool;
-use crate::limits::{Limits, LimitsProfile, ScriptPermit, script_slot_bytes};
+use crate::limits::{Limits, ScriptPermit, script_slot_bytes};
 use crate::script::{
     CompileError, ScriptError, ScriptInvocation, ScriptProgram, ScriptResult, ScriptRuntime,
 };
@@ -41,7 +41,7 @@ pub struct QuickJs {
 
 impl QuickJs {
     pub fn new(home: Arc<HomeDir>, trust: Arc<ArcSwap<TrustStore>>) -> Arc<QuickJs> {
-        let defaults = Limits::defaults_for(LimitsProfile::current());
+        let defaults = Limits::defaults();
         Arc::new(QuickJs {
             store: Store::new(home),
             trust,

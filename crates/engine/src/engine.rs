@@ -289,7 +289,6 @@ impl Engine {
             table.clone(),
             fetcher.clone(),
             ordered_events.clone(),
-            config.android,
         ));
         let lifetime = Arc::<Lifetime>::default();
         let pressure = Arc::new(PressureArbiter::new(

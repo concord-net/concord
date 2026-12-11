@@ -271,7 +271,7 @@ impl Ca {
 
     fn cache_leaf(&self, host: String, leaf: Arc<Leaf>) {
         let size = match self.cache_size.load(Ordering::Relaxed) {
-            0 => crate::limits::DESKTOP_CERTIFICATE_CACHE as usize,
+            0 => crate::limits::DEFAULT_CERTIFICATE_CACHE as usize,
             size => size,
         };
         lock(&self.leaves).insert(host, leaf, size);
@@ -462,7 +462,7 @@ fn parse_ca(cert_pem: &str, key_pem: &str) -> Result<Ca, CaError> {
         },
         leaves: Mutex::default(),
         inflight: Mutex::default(),
-        cache_size: AtomicUsize::new(crate::limits::DESKTOP_CERTIFICATE_CACHE as usize),
+        cache_size: AtomicUsize::new(crate::limits::DEFAULT_CERTIFICATE_CACHE as usize),
         retired: CancellationToken::new(),
         sessions: Sessions::new(),
         next_leaf: AtomicUsize::new(0),
@@ -557,7 +557,7 @@ impl Authority {
                 pinned: leave.child_token(),
             }),
             state_lock: Mutex::new(0),
-            cache_size: AtomicUsize::new(crate::limits::DESKTOP_CERTIFICATE_CACHE as usize),
+            cache_size: AtomicUsize::new(crate::limits::DEFAULT_CERTIFICATE_CACHE as usize),
         }
     }
 

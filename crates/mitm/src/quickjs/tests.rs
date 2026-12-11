@@ -1188,6 +1188,23 @@ async fn a_quantumult_x_script_takes_a_text_body_as_a_string_beside_its_bytes() 
         let result = run(&rig, source, invocation).await.unwrap();
         assert_eq!(result.body.as_deref(), Some(want.as_bytes()), "{source}");
     }
+    let mut invocation = request_invocation();
+    invocation.body_mode = ScriptBodyMode::Quantumult;
+    let source = "$done($request); $persistentStore.write(\
+        typeof Object.getOwnPropertyDescriptor($request, 'bodyBytes').get, 'bytes')";
+    run(&rig, source, invocation).await.unwrap();
+    let kept = run(
+        &rig,
+        "$done({body: $persistentStore.read('bytes')})",
+        request_invocation(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        kept.body.as_deref(),
+        Some(&b"function"[..]),
+        "handing the message back as it came encodes nothing"
+    );
     let surge = run(
         &rig,
         "$done({body: String('bodyBytes' in $request)})",
@@ -1212,6 +1229,7 @@ async fn task_fetch_answers_with_the_body_as_text_and_as_bytes() {
     let result = run(
         &rig,
         r#"
+        globalThis.TextDecoder = class { decode() { return 'polyfill'; } };
         $task.fetch({url: 'http://remote.test/'}).then((r) => {
             const text = r.body === 'a\ufffd' ? [1] : [0];
             $done({bodyBytes: new Uint8Array([...new Uint8Array(r.bodyBytes), ...text]).buffer});

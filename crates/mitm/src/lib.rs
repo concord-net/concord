@@ -59,7 +59,7 @@ pub use engine::MitmEngine;
 pub use facade::{CommitOutcome, Mitm, MitmEnv, PrepareError, PrepareTarget, PreparedMitm};
 pub use limits::{
     LimitError, Limits, PRESSURE_NO_BODIES, PRESSURE_NO_SCRIPTS, PRESSURE_NONE, PRESSURE_RELAY,
-    RawLimits, default_limits, resolve_limits,
+    RawLimits, resolve_limits,
 };
 pub use module_view::{IgnoredView, ModuleView, RuleView};
 #[cfg(feature = "script")]

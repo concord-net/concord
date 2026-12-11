@@ -1140,7 +1140,7 @@ async fn each_action_names_its_line_and_the_module_it_came_from() {
     def.header_rewrite.append(&mut module.header_rewrite);
     def.body_rewrite.append(&mut module.body_rewrite);
     let tasks = concord_common::Tasks::current(Default::default(), Default::default());
-    let target = crate::testing::target_from_def(def, false, rig.mitm.current_trust());
+    let target = crate::testing::target_from_def(def, rig.mitm.current_trust());
     let prepared = rig.mitm.prepare(target, &tasks).await.unwrap();
     assert!(rig.mitm.commit(prepared, tasks).errors.is_empty());
     rig.mitm.set_capture(true);

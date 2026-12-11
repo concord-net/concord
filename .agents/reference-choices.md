@@ -1144,6 +1144,17 @@ called once (`crates/mitm/src/quickjs/bytecode.rs`, `compile_script`): basis O. 
 Quantumult X do this, and none of their manuals says how a script is run. A script that compiles as a global one stays
 a global one, so no script that ran before changes.
 
+A Quantumult X body script takes `bodyBytes` beside `body` (`crates/config/src/mitm/script.rs`,
+`ScriptBodyMode::Quantumult`): basis O. Quantumult X's own sample reads a binary body from the `$response.bodyBytes`
+`ArrayBuffer` and gives it back with `$done({bodyBytes})` (`crossutility/Quantumult-X`, `sample-bytes-rewrite.js`),
+and its rewrite lines have no binary switch (`sample.conf`), but nothing public says what `body` holds then. Concord
+makes it a `Uint8Array` when the body is not UTF-8: a script written for both clients runs as a Surge script here
+(`crates/mitm/src/quickjs/mod.rs`, `quantumult_only`) and reads `body` as bytes, and a lossy string would corrupt a
+body such a script hands back unchanged. A UTF-8 body stays a string, so text scripts see what they saw before; the
+cost is that a script that expects bytes in `body` is handed a string for a binary message that happens to be valid
+UTF-8. An `application/grpc` body is skipped only for a script that takes text. Given both in `$done` with `body` as
+it was handed in, `bodyBytes` is used, so that `$done($response)` keeps a change made to `bodyBytes` alone.
+
 Every tunable (`rules.md`, "Tunables") with its basis: A, a spec; B, the reference's value for the same knob (or,
 where mihomo and sing-box have none, the default of the Rust library used there, or the nearest analogue named as
 one); C, a derivation from a runtime mechanism; O, a derivation from a cited requirement of a feature only Concord

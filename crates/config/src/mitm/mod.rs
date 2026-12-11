@@ -34,8 +34,8 @@ pub use rules::{
     parse_map_local, parse_url_rewrite,
 };
 pub use script::{
-    EVENT_ENGINE_STARTED, EVENT_NETWORK_CHANGED, EVENT_PROFILE_RELOADED, ScriptDef, ScriptKind,
-    parse_script,
+    EVENT_ENGINE_STARTED, EVENT_NETWORK_CHANGED, EVENT_PROFILE_RELOADED, ScriptBodyMode, ScriptDef,
+    ScriptKind, parse_script,
 };
 
 use crate::Map;

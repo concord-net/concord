@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use concord_common::sync::lock;
 use concord_common::{BoxStream, ScriptNotification, Tasks};
-use concord_config::mitm::{IssueKind, LineError, ScriptDef};
+use concord_config::mitm::{IssueKind, LineError, ScriptBodyMode, ScriptDef};
 
 pub use concord_config::mitm::{
     EVENT_ENGINE_STARTED, EVENT_NETWORK_CHANGED, EVENT_PROFILE_RELOADED, ScriptKind,
@@ -84,7 +84,7 @@ pub struct ScriptInvocation {
     pub path: String,
     pub kind: String,
     pub argument: Option<serde_json::Value>,
-    pub binary_body: bool,
+    pub body_mode: ScriptBodyMode,
     pub full_header: bool,
     pub request: Option<ScriptRequest>,
     pub response: Option<ScriptResponse>,
@@ -123,7 +123,7 @@ impl ScriptInvocation {
             path: String::new(),
             kind: String::new(),
             argument: None,
-            binary_body: false,
+            body_mode: ScriptBodyMode::Text,
             full_header: false,
             request: None,
             response: None,
@@ -267,7 +267,7 @@ pub struct Script {
     pattern: Option<Pattern>,
     pub(crate) conditions: HeadConditions,
     pub requires_body: bool,
-    pub binary_body: bool,
+    pub body_mode: ScriptBodyMode,
     pub full_header: bool,
     pub max_size: i64,
     pub cronexp: String,
@@ -333,7 +333,7 @@ impl Script {
             cronexp: given(&self.cronexp),
             event: given(&self.event),
             requires_body: self.requires_body,
-            binary_body: self.binary_body,
+            binary_body: self.body_mode == ScriptBodyMode::Binary,
             max_size: (self.max_size > 0).then_some(self.max_size),
             timeout_ms: u64::try_from(self.timeout.as_millis()).unwrap_or(u64::MAX),
         })
@@ -382,7 +382,7 @@ pub(crate) fn compile_script(
         pattern,
         conditions,
         requires_body: def.requires_body,
-        binary_body: def.binary_body,
+        body_mode: def.body_mode,
         full_header: def.full_header,
         max_size: def.max_size,
         cronexp: def.cronexp.clone(),
@@ -550,7 +550,7 @@ mod tests {
         name: &'static str,
         kind: ScriptKind,
         requires_body: bool,
-        binary_body: bool,
+        body_mode: ScriptBodyMode,
         max_size: i64,
         timeout: Duration,
         cronexp: &'static str,
@@ -564,7 +564,7 @@ mod tests {
                 name: "",
                 kind: ScriptKind::Generic,
                 requires_body: false,
-                binary_body: false,
+                body_mode: ScriptBodyMode::Text,
                 max_size: 0,
                 timeout: DEFAULT_SCRIPT_TIMEOUT,
                 cronexp: "",
@@ -596,7 +596,7 @@ mod tests {
                 Want {
                     name: "Req",
                     kind: ScriptKind::HttpRequest,
-                    binary_body: true,
+                    body_mode: ScriptBodyMode::Binary,
                     timeout: MAX_SCRIPT_TIMEOUT,
                     ..Want::default()
                 },
@@ -693,7 +693,7 @@ mod tests {
                     got.name.as_str(),
                     got.kind,
                     got.requires_body,
-                    got.binary_body,
+                    got.body_mode,
                     got.max_size,
                     got.timeout
                 ),
@@ -701,7 +701,7 @@ mod tests {
                     want.name,
                     want.kind,
                     want.requires_body,
-                    want.binary_body,
+                    want.body_mode,
                     want.max_size,
                     want.timeout
                 ),

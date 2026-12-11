@@ -302,7 +302,7 @@ impl Core {
         invocation.path.clone_from(&script.path);
         invocation.kind = script.kind.name().to_string();
         invocation.argument.clone_from(&script.argument);
-        invocation.binary_body = script.binary_body;
+        invocation.body_mode = script.body_mode;
         invocation.full_header = script.full_header;
         invocation.max_body_size = self.config.limits.max_body_size;
         invocation.memory_limit = slot.memory_limit();

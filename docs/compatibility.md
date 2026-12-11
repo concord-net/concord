@@ -606,6 +606,13 @@ and `echo-response` sends a file the host fetches, with the type and headers wri
 no time limit in Quantumult X and gets Concord's longest, 60 s; one with `require-devices` is left out as
 `requirement`. `skip_src_ip` leaves those clients out of decryption; `skip_dst_ip`, which needs the address a host
 resolves to, is left out as `setting`. `[rewrite_remote]` and `[filter_remote]` name files the host fetches itself.
+A Quantumult X body script (`script-request-body`, `script-response-body`, `script-analyze-echo-response`) takes the
+body as `bodyBytes`, an `ArrayBuffer`, beside `body`, and may give back either in `$done`; given both, with `body` as
+it came, `bodyBytes` counts. `body` is a string when the body is UTF-8 and a `Uint8Array` when it is not, so binary
+and gRPC bodies reach these scripts, as they reach a Surge script only with `binary-body-mode`. A script that also
+uses Surge's APIs runs as a Surge script and reads `body`, so one that expects bytes there is handed a string for a
+binary message that happens to be valid UTF-8, as a short protobuf message can be. `$task.fetch` answers with `body`
+and `bodyBytes`.
 A Stash override (`.stoverride`) reads its `http` lists, `cron` scripts, `rules`, `rule-providers`,
 `script-providers`, `dns` and `hosts`, with `${args.name}` filled in as Stash's override arguments are, a lone
 reference keeping the argument's type. An `http.mitm` host without a port covers 443 only, as Stash's does, and

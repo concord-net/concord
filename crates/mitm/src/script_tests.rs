@@ -1565,6 +1565,70 @@ async fn a_grpc_response_a_binary_script_rewrites_keeps_its_trailers() {
     assert_eq!(seen["Grpc-Status"], ["0"]);
 }
 
+#[cfg(feature = "script")]
+#[tokio::test]
+async fn a_quantumult_x_modules_body_script_runs_on_a_binary_response() {
+    use std::collections::BTreeMap;
+
+    use concord_config::mitm::MitmDef;
+    use concord_config::mitm::module::{Environment, ModuleInput, read_module};
+    use concord_config::mitm::modules::{AppliedModule, ModuleSpec, compose};
+
+    use crate::config::RawConfig;
+
+    let handler: Handler = Arc::new(|request| {
+        let kind = if request.path == "/grpc" {
+            "application/grpc"
+        } else {
+            "application/x-protobuf"
+        };
+        Reply {
+            status: 200,
+            headers: vec![("Content-Type".into(), kind.into())],
+            body: vec![0x0a, 0xff, 0x01],
+        }
+    });
+    let server = start_server(true, &["http/1.1"], handler).await;
+    let rig = rig_for(&server, None);
+    std::fs::create_dir_all(rig.resources()).unwrap();
+    std::fs::write(
+        rig.resources().join("reverse.js"),
+        "$done({bodyBytes: new Uint8Array($response.bodyBytes).slice().reverse().buffer})",
+    )
+    .unwrap();
+    let text = r"^https://example\.test/ url script-response-body https://cdn.test/reverse.js";
+    let none = BTreeMap::new();
+    let environment = Environment {
+        system: String::new(),
+        language: String::new(),
+    };
+    let def = read_module(
+        text,
+        &ModuleInput {
+            arguments: &none,
+            attachments: &none,
+            environment: &environment,
+        },
+    );
+    let module = AppliedModule {
+        spec: ModuleSpec::default(),
+        text: text.to_string(),
+        def,
+        problem: None,
+        refused_rules: Vec::new(),
+    };
+    let own =
+        json!({"enable": true, "hostname": ["example.test"], "skip-server-cert-verify": true});
+    let own = MitmDef::read(&serde_json::from_value::<RawConfig>(own).unwrap());
+    let section = compose(&own, &[module], |_| Some("reverse.js".to_string()));
+    let errors = rig.config_def(section).await;
+    assert!(errors.is_empty(), "{errors:?}");
+    let mut client = rig.client().await;
+    for path in ["/protobuf", "/grpc"] {
+        assert_eq!(client.get(path).await.body, [0x01, 0xff, 0x0a], "{path}");
+    }
+}
+
 #[tokio::test]
 async fn a_script_line_asks_for_full_header_mode() {
     let asked = Arc::new(std::sync::Mutex::new(None));

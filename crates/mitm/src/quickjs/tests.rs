@@ -8,6 +8,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use concord_common::BoxStream;
 use concord_common::sync::lock;
+use concord_config::mitm::ScriptBodyMode;
 use concord_platform::HomeDir;
 use concord_tls::TrustStore;
 
@@ -146,14 +147,14 @@ async fn a_text_body_that_is_not_utf_8_is_repaired_within_the_pool_its_run_bring
 #[tokio::test]
 async fn a_body_over_the_runs_memory_limit_fails_the_script() {
     let rig = rig();
-    for binary in [false, true] {
+    for mode in [ScriptBodyMode::Text, ScriptBodyMode::Binary] {
         for (size, fits) in [(1000, true), (8 << 20, false)] {
             let mut invocation = response_invocation();
-            invocation.binary_body = binary;
+            invocation.body_mode = mode;
             invocation.memory_limit = 4 << 20;
             invocation.response.as_mut().unwrap().body = Some(vec![b'a'; size].into());
             let outcome = run(&rig, "$done({})", invocation).await;
-            assert_eq!(outcome.is_ok(), fits, "{binary} {size}");
+            assert_eq!(outcome.is_ok(), fits, "{mode:?} {size}");
         }
     }
 }
@@ -465,7 +466,7 @@ async fn done_answers_aborts_and_takes_quantumult_shapes() {
 async fn binary_mode_hands_bytes_both_ways() {
     let rig = rig();
     let mut invocation = request_invocation();
-    invocation.binary_body = true;
+    invocation.body_mode = ScriptBodyMode::Binary;
     invocation.request.as_mut().unwrap().body = Some(Bytes::from_static(&[0, 1, 2, 255]));
     let result = run(
         &rig,
@@ -1138,6 +1139,92 @@ async fn quantumult_scripts_get_task_and_prefs() {
 }
 
 #[tokio::test]
+async fn a_quantumult_x_script_takes_and_gives_a_binary_body_as_bytes() {
+    let rig = rig();
+    for source in [
+        "$done({bodyBytes: new Uint8Array($response.bodyBytes).slice().reverse().buffer})",
+        // The Surge side of a script written for both clients.
+        "$done({body: $response.body.slice().reverse()})",
+        "$response.bodyBytes = new Uint8Array([255, 2, 1, 0]).buffer; $done($response)",
+        "new Uint8Array($response.bodyBytes).reverse(); $done($response)",
+    ] {
+        let mut invocation = response_invocation();
+        invocation.body_mode = ScriptBodyMode::Quantumult;
+        invocation.response.as_mut().unwrap().body = Some(Bytes::from_static(&[0, 1, 2, 255]));
+        let result = run(&rig, source, invocation).await.unwrap();
+        assert_eq!(
+            result.body.as_deref(),
+            Some(&[255u8, 2, 1, 0][..]),
+            "{source}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_quantumult_x_script_takes_a_text_body_as_a_string_beside_its_bytes() {
+    let rig = rig();
+    for (source, want) in [
+        (
+            "$done({body: typeof $request.body + new Uint8Array($request.bodyBytes)})",
+            "string195,169",
+        ),
+        ("$done($request)", "é"),
+        (
+            "$request.bodyBytes; $request.body = 'new'; $done($request)",
+            "new",
+        ),
+        (
+            "$request.bodyBytes = new Uint8Array([110, 101, 119]).buffer; $done($request)",
+            "new",
+        ),
+        (
+            "new Uint8Array($request.bodyBytes).set([111, 107]); $done($request)",
+            "ok",
+        ),
+    ] {
+        let mut invocation = request_invocation();
+        invocation.body_mode = ScriptBodyMode::Quantumult;
+        invocation.request.as_mut().unwrap().body = Some(Bytes::from_static("é".as_bytes()));
+        let result = run(&rig, source, invocation).await.unwrap();
+        assert_eq!(result.body.as_deref(), Some(want.as_bytes()), "{source}");
+    }
+    let surge = run(
+        &rig,
+        "$done({body: String('bodyBytes' in $request)})",
+        request_invocation(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(surge.body.as_deref(), Some(&b"false"[..]));
+}
+
+#[tokio::test]
+async fn task_fetch_answers_with_the_body_as_text_and_as_bytes() {
+    let handler = Arc::new(|_: &_| Reply {
+        status: 200,
+        headers: Vec::new(),
+        body: vec![b'a', 0xff],
+    });
+    let server = start_server(false, &[], handler).await;
+    let rig = rig();
+    let mut invocation = response_invocation();
+    invocation.dial = Arc::new(Loopback(Some(server.addr)));
+    let result = run(
+        &rig,
+        r#"
+        $task.fetch({url: 'http://remote.test/'}).then((r) => {
+            const text = r.body === 'a\ufffd' ? [1] : [0];
+            $done({bodyBytes: new Uint8Array([...new Uint8Array(r.bodyBytes), ...text]).buffer});
+        });
+        "#,
+        invocation,
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.body.as_deref(), Some(&[b'a', 0xff, 1][..]));
+}
+
+#[tokio::test]
 async fn ungzip_reads_a_gzip_view() {
     use std::io::Write;
     let rig = rig();
@@ -1145,7 +1232,7 @@ async fn ungzip_reads_a_gzip_view() {
     encoder.write_all(b"zipped").unwrap();
     let packed = encoder.finish().unwrap();
     let mut invocation = request_invocation();
-    invocation.binary_body = true;
+    invocation.body_mode = ScriptBodyMode::Binary;
     invocation.request.as_mut().unwrap().body = Some(Bytes::from(packed));
     let result = run(
         &rig,

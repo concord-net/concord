@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use bytes::Bytes;
+use concord_config::mitm::ScriptBodyMode;
 use http::header::HOST;
 use http::{HeaderMap, Method, StatusCode};
 
@@ -197,7 +198,7 @@ impl Session {
             _ if body.is_empty() => return Some(ScriptBody::default()),
             _ => {}
         }
-        if is_grpc(headers) && !script.binary_body {
+        if is_grpc(headers) && script.body_mode == ScriptBodyMode::Text {
             return None;
         }
         let limit = script.body_limit(&self.core.config.limits);
@@ -253,7 +254,7 @@ fn finish_script_body(
     trailers: Option<HeaderMap>,
 ) -> Option<ScriptBody> {
     body.replace(data.clone(), trailers.clone());
-    if !script.binary_body && std::str::from_utf8(&data).is_err() {
+    if script.body_mode == ScriptBodyMode::Text && std::str::from_utf8(&data).is_err() {
         return None;
     }
     Some(ScriptBody { data, trailers })

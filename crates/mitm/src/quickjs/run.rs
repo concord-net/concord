@@ -9,6 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
 use concord_common::ScriptNotification;
+use concord_config::mitm::ScriptBodyMode;
 use concord_config::mitm::text::canonical_header;
 use concord_tls::TrustStore;
 use rand::Rng;
@@ -210,6 +211,7 @@ struct InputPayload<'a> {
     name: &'a str,
     kind: &'a str,
     binary: bool,
+    body_bytes: bool,
     full: bool,
     system: &'static str,
     started: f64,
@@ -268,7 +270,8 @@ pub(super) fn build_input(invocation: &ScriptInvocation) -> Result<String, Scrip
     let payload = InputPayload {
         name: &invocation.name,
         kind: &invocation.kind,
-        binary: invocation.binary_body,
+        binary: invocation.body_mode == ScriptBodyMode::Binary,
+        body_bytes: invocation.body_mode == ScriptBodyMode::Quantumult,
         full: invocation.full_header,
         system: os_name(),
         started,
@@ -296,8 +299,13 @@ fn input_body(
         invocation.request.as_ref().and_then(|it| it.body.as_ref())
     };
     body.map(|data| {
+        let binary = match invocation.body_mode {
+            ScriptBodyMode::Text => false,
+            ScriptBodyMode::Binary => true,
+            ScriptBodyMode::Quantumult => std::str::from_utf8(data).is_err(),
+        };
         let lease = BodyLease::empty(pool.clone());
-        Body::new(data.clone(), invocation.binary_body, lease)
+        Body::new(data.clone(), binary, lease)
     })
     .transpose()
 }

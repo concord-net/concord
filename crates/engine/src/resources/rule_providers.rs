@@ -604,7 +604,7 @@ impl RuleProviders {
                 (false, remote && provider.def.interval > 0)
             }
         };
-        // mihomo collects garbage once every provider it waits for has loaded.
+        // mihomo collects garbage once every provider it waits for has tried to load.
         if loading.fetch_sub(1, Ordering::AcqRel) == 1 {
             self.prune_compiled();
             tokio::task::spawn_blocking(concord_platform::release_free_memory);

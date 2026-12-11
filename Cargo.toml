@@ -312,6 +312,10 @@ opt-level = 3
 [profile.release.package.fancy-regex]
 opt-level = 3
 
+# Inflating is most of an `.mrs` load; 3 takes a 250k-range set from 14 to 7 ms (macOS arm64) for ~32 KiB.
+[profile.release.package.ruzstd]
+opt-level = 3
+
 [patch.crates-io]
 cpufeatures = { path = "vendor/cpufeatures" }
 gotatun = { path = "vendor/gotatun" }

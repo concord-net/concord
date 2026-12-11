@@ -96,8 +96,8 @@ fn of_bare(entries: impl Iterator<Item = impl AsRef<str>>) -> Option<ParsedRuleS
             BareLine::Domain => {
                 has_domains = true;
                 match insert_domain(&mut domains, entry) {
-                    Ok(()) => count += 1,
-                    Err(warning) => warnings.push(warning),
+                    Some(warning) => warnings.push(warning),
+                    None => count += 1,
                 }
             }
         }

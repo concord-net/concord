@@ -246,7 +246,7 @@ fn encode_keys(behavior: Behavior, keys: &[String]) -> Result<Vec<u8>, CompileSe
             let mut builder = DomainSetBuilder::new();
             let mut count = 0u64;
             for line in &lines {
-                if insert_domain(&mut builder, line).is_ok() {
+                if insert_domain(&mut builder, line).is_none() {
                     count += 1;
                 }
             }

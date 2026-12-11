@@ -118,16 +118,15 @@ pub struct RuleSet {
     format: Option<Format>,
 }
 
-/// The error is the warning to report for the entry.
-fn insert_domain(builder: &mut DomainSetBuilder, entry: &str) -> Result<(), String> {
+/// The warning to report when the entry is skipped.
+fn insert_domain(builder: &mut DomainSetBuilder, entry: &str) -> Option<String> {
     if entry.contains('/') {
-        return Err(format!(
+        return Some(format!(
             "skip invalid domain from rule provider: invalid domain {entry:?}: slash is not allowed"
         ));
     }
-    builder
-        .insert(entry)
-        .map_err(|err| format!("skip invalid domain from rule provider: {err}"))
+    let err = builder.insert(entry).err()?;
+    Some(format!("skip invalid domain from rule provider: {err}"))
 }
 
 /// A parsed set and the entries that were skipped.
@@ -237,8 +236,8 @@ impl RuleSet {
                 let mut builder = DomainSetBuilder::new();
                 for entry in entries {
                     match insert_domain(&mut builder, entry.as_ref()) {
-                        Ok(()) => count += 1,
-                        Err(warning) => warnings.push(warning),
+                        Some(warning) => warnings.push(warning),
+                        None => count += 1,
                     }
                 }
                 Body::Domain(builder.build())

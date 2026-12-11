@@ -140,7 +140,7 @@ pub(super) struct Body {
 impl Body {
     /// Repairing text that is not UTF-8 takes a copy, charged to `lease` on top of what it holds.
     fn new(mut data: Bytes, binary: bool, mut lease: BodyLease) -> Result<Body, ScriptError> {
-        if !binary && std::str::from_utf8(&data).is_err() {
+        if !binary && simdutf8::basic::from_utf8(&data).is_err() {
             let pieces = || {
                 data.utf8_chunks().flat_map(|chunk| {
                     let bad = !chunk.invalid().is_empty();
@@ -168,7 +168,9 @@ impl<'js> IntoJs<'js> for Body {
         if self.binary {
             Octets(&self.data).into_js(ctx)
         } else {
-            std::str::from_utf8(&self.data)?.into_js(ctx)
+            simdutf8::basic::from_utf8(&self.data)
+                .or_else(|_| std::str::from_utf8(&self.data))?
+                .into_js(ctx)
         }
     }
 }
@@ -302,7 +304,7 @@ fn input_body(
         let binary = match invocation.body_mode {
             ScriptBodyMode::Text => false,
             ScriptBodyMode::Binary => true,
-            ScriptBodyMode::Quantumult => std::str::from_utf8(data).is_err(),
+            ScriptBodyMode::Quantumult => simdutf8::basic::from_utf8(data).is_err(),
         };
         let lease = BodyLease::empty(pool.clone());
         Body::new(data.clone(), binary, lease)

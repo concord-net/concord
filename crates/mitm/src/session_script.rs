@@ -280,7 +280,7 @@ impl Session {
                 lease,
             } if content.bytes().len() as u64 <= cap => {
                 if script.body_mode == ScriptBodyMode::Text
-                    && std::str::from_utf8(content.bytes()).is_err()
+                    && simdutf8::basic::from_utf8(content.bytes()).is_err()
                 {
                     body.state = BodyState::Whole {
                         content,

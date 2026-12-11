@@ -106,6 +106,7 @@ regex-syntax = "0.8.11"
 maxminddb = "0.32"
 prost = "0.14.4"
 ruzstd = "0.9.1"
+simdutf8 = "0.1.5"
 
 # TLS and QUIC
 rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "std", "tls12", "logging"] }

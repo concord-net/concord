@@ -20,7 +20,7 @@ use crate::config::{
 use crate::cron::LocalClock;
 use crate::engine::{MitmEngine, Shared};
 use crate::leave::{HostPin, Section};
-use crate::limits::{Limits, Pressure, ScriptPool};
+use crate::limits::{JQ_MEMORY, JqGate, Limits, Pressure, ScriptPool};
 use crate::module_view::{ModuleView, view_module};
 use crate::rules::PreparedResources;
 use crate::script::{EVENT_ENGINE_STARTED, EVENT_PROFILE_RELOADED, ScriptHost, ScriptRuntime};
@@ -237,7 +237,7 @@ impl Mitm {
             clock: env.clock,
             events: env.events,
             script_pool,
-            jq_slots: ScriptPool::slots(defaults.script_concurrency),
+            jq: JqGate::new(defaults.script_concurrency, JQ_MEMORY),
             bodies: crate::body_pool::BodyPool::new(
                 usize::try_from(defaults.body_buffer).unwrap_or(1),
             ),

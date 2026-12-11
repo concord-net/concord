@@ -25,7 +25,7 @@ use crate::clienthello::{Alpn, ClientHello, Peeker, RECORD_TYPE_HANDSHAKE, peek_
 use crate::config::Config;
 use crate::cron::LocalClock;
 use crate::leave::{Authorization, Section};
-use crate::limits::{PRESSURE_NO_SCRIPTS, PRESSURE_RELAY, Pressure, ScriptPool};
+use crate::limits::{JqGate, PRESSURE_NO_SCRIPTS, PRESSURE_RELAY, Pressure, ScriptPool};
 use crate::script::{Script, ScriptError, ScriptHost, ScriptInvocation, ScriptResult};
 use crate::session::{Scheme, Session};
 use crate::target::{HTTP_PORT, HTTPS_PORT};
@@ -64,7 +64,7 @@ pub(crate) struct Shared {
     pub script_pool: ScriptPool,
     /// Cross-reload gate for dedicated `"mitm-jq"` OS threads: a timed-out thread keeps its permit
     /// until it exits, even after a reload tightens the limit.
-    pub jq_slots: ScriptPool,
+    pub jq: JqGate,
     /// Cross-reload dynamic byte budget shared across winding-down and active engines.
     pub bodies: Arc<BodyPool>,
 }
@@ -305,7 +305,14 @@ impl Core {
         };
         // Asked with the slot held, so a script that waited for one does not start either. A
         // `rule` or `dns` script runs regardless: skipping it could route around what it rejects.
-        let routes = matches!(script.kind, ScriptKind::Rule | ScriptKind::Dns);
+        let routes = match script.kind {
+            ScriptKind::Rule | ScriptKind::Dns => true,
+            ScriptKind::HttpRequest
+            | ScriptKind::HttpResponse
+            | ScriptKind::Cron
+            | ScriptKind::Event
+            | ScriptKind::Generic => false,
+        };
         if !routes && self.scripts_paused() {
             return Err(ScriptError(
                 "scripts are paused, memory is short".to_string(),
@@ -365,7 +372,7 @@ impl MitmEngine {
         shared
             .script_pool
             .configure(limits.script_memory as usize, limits.script_concurrency);
-        shared.jq_slots.set_slots(limits.script_concurrency);
+        shared.jq.slots.set_slots(limits.script_concurrency);
         shared
             .bodies
             .set_limit(usize::try_from(limits.body_buffer).unwrap_or(1));

@@ -4420,7 +4420,7 @@ async fn rest_topup_across_reload_shrink_does_not_wait_and_rising_pressure_stops
                     ],
                     "script": [
                         r"R = type=http-response, pattern=^http://example\.test/reload-shrink, requires-body=1, max-size=-1, script-path=s.js",
-                        r"P = type=http-response, pattern=^http://example\.test/pressure-once, requires-body=1, max-size=64, script-path=s.js",
+                        r"P = type=http-response, pattern=^http://example\.test/pressure-rises, requires-body=1, max-size=64, script-path=s.js",
                     ],
             })).await;
             assert!(errors.is_empty(), "{errors:?}");
@@ -4468,7 +4468,7 @@ async fn rest_topup_across_reload_shrink_does_not_wait_and_rising_pressure_stops
             .offer(
                 &flow("example.test", 80),
                 Box::new(mitm_side2),
-                b"GET /pressure-once HTTP/1.1\r\nHost: example.test\r\nConnection: close\r\n\r\n"
+                b"GET /pressure-rises HTTP/1.1\r\nHost: example.test\r\nConnection: close\r\n\r\n"
                     .to_vec(),
             )
             .await;

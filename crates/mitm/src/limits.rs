@@ -16,6 +16,7 @@ const BODY_PERMITS_PER_SCRIPT: i64 = 2;
 const SCRIPT_HEAP_PER_BODY: i64 = 12;
 
 pub(crate) const BODY_WAIT: Duration = Duration::from_secs(5);
+pub(crate) const JQ_MEMORY: usize = 128 << 20;
 
 pub use concord_config::mitm::MitmLimits as RawLimits;
 
@@ -165,6 +166,45 @@ pub(crate) struct ScriptPool {
     slots: Arc<BodyPool>,
     bytes: Arc<BodyPool>,
     slot_bytes: Arc<AtomicUsize>,
+}
+
+/// Admission for `jq` rewrites, shared across reloads: `slots` threads at once, whose parse
+/// trees share `quota` bytes.
+#[derive(Clone)]
+pub(crate) struct JqGate {
+    pub slots: ScriptPool,
+    pub memory: Arc<BodyPool>,
+    quota: usize,
+}
+
+/// Held by a `jq` thread until it exits.
+pub(crate) struct JqPermit {
+    _slot: ScriptPermit,
+    _memory: BodyPermit,
+}
+
+impl JqGate {
+    pub fn new(concurrency: usize, quota: usize) -> Self {
+        Self {
+            slots: ScriptPool::slots(concurrency),
+            memory: BodyPool::new(quota),
+            quota,
+        }
+    }
+
+    /// Waits up to `wait` for a slot and for room for a tree of `tree` bytes. A tree larger
+    /// than the whole quota takes all of it, so it runs alone.
+    pub async fn enter(&self, tree: usize, wait: Duration) -> Option<JqPermit> {
+        let admission = async {
+            let slot = self.slots.enter(wait).await?;
+            let memory = self.memory.acquire(tree.min(self.quota)).await?;
+            Some(JqPermit {
+                _slot: slot,
+                _memory: memory,
+            })
+        };
+        tokio::time::timeout(wait, admission).await.ok().flatten()
+    }
 }
 
 /// Permit held for the full lifetime of a QuickJS runtime (including cancellation unwind).

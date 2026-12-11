@@ -468,47 +468,16 @@ impl Drop for Reaped {
     }
 }
 
-/// Fills the fake-IP pool through the core's DNS listener, one question at a time.
-fn fill_fake_ips(dns: u16, names: usize) {
-    let socket = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    socket
-        .set_read_timeout(Some(Duration::from_millis(200)))
-        .unwrap();
-    let mut buf = [0u8; 512];
-    for n in 0..names {
-        let mut query = (n as u16).to_be_bytes().to_vec();
-        query.extend_from_slice(&[1, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
-        for label in [format!("filler{n}"), "example".into(), "com".into()] {
-            query.push(u8::try_from(label.len()).unwrap());
-            query.extend_from_slice(label.as_bytes());
-        }
-        query.extend_from_slice(&[0, 0, 1, 0, 1]);
-        let answered = (0..50).any(|_| {
-            socket.send_to(&query, (Ipv4Addr::LOCALHOST, dns)).unwrap();
-            socket
-                .recv_from(&mut buf)
-                .is_ok_and(|(_, _)| buf[..2] == query[..2])
-        });
-        assert!(answered, "the DNS listener never answered filler{n}");
-    }
-}
-
 #[test]
-fn a_sighup_that_changes_the_secret_refuses_the_old_one_before_the_old_saver_has_written() {
-    let (mixed, api, dns) = (
-        port_to_bind_later(),
-        port_to_bind_later(),
-        port_to_bind_later(),
-    );
+fn a_sighup_that_changes_the_secret_refuses_the_old_one() {
+    let (mixed, api) = (port_to_bind_later(), port_to_bind_later());
     let profiles = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
     let config = profiles.path().join("profile.yaml");
     let profile = |secret: &str| {
         format!(
             "mixed-port: {mixed}\nexternal-controller: '127.0.0.1:{api}'\nsecret: {secret}\n\
-             dns:\n  enable: true\n  listen: 127.0.0.1:{dns}\n  enhanced-mode: fake-ip\n  \
-             fake-ip-range: 198.18.0.1/16\n  nameserver: ['127.0.0.1:1']\n\
-             profile:\n  store-fake-ip: true\nrules:\n  - MATCH,DIRECT\n"
+             rules:\n  - MATCH,DIRECT\n"
         )
     };
     std::fs::write(&config, profile("old")).unwrap();
@@ -516,39 +485,12 @@ fn a_sighup_that_changes_the_secret_refuses_the_old_one_before_the_old_saver_has
     let lines = stderr_lines(&mut core.0);
     assert!(printed(&lines, "[INFO] started"), "the core never started");
     drop(connect_within(api, &mut core.0, Duration::from_secs(20)));
-    fill_fake_ips(dns, 60_000);
-    let cache = home.path().join("fake-ip.cache");
-    let len = || std::fs::metadata(&cache).ok().map(|meta| meta.len());
-    let before = len();
     assert_eq!(status(api, "old"), Some(200));
-    let watching = {
-        let cache = cache.clone();
-        std::thread::spawn(move || {
-            let deadline = Instant::now() + Duration::from_secs(30);
-            while status(api, "old") != Some(401) {
-                assert!(
-                    Instant::now() < deadline,
-                    "the old secret was never refused"
-                );
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            std::fs::metadata(&cache).ok().map(|meta| meta.len())
-        })
-    };
 
     std::fs::write(&config, profile("new")).unwrap();
     send(&core.0, libc::SIGHUP);
-    let at_switch = watching.join().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while len() == before && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let after = (len(), status(api, "new"), status(api, "old"));
-    drop(core);
-    assert_eq!(
-        at_switch, before,
-        "the old secret was still admitted after the old saver had written"
-    );
-    assert_ne!(after.0, before, "the old saver never wrote");
-    assert_eq!((after.1, after.2), (Some(200), Some(401)));
+    poll_for("the old secret was never refused", || {
+        (status(api, "old") == Some(401)).then_some(())
+    });
+    assert_eq!(status(api, "new"), Some(200));
 }

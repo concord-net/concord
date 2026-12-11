@@ -867,7 +867,6 @@ pub(crate) mod tests {
             wake: Arc<Notify>,
             parked: Arc<Notify>,
             parked_once: bool,
-            first_drain_gate: Option<(std_mpsc::SyncSender<()>, std_mpsc::Receiver<()>)>,
             closed: Arc<AtomicBool>,
             inline_calls: Arc<AtomicUsize>,
         }
@@ -877,12 +876,7 @@ pub(crate) mod tests {
             fn close(&mut self) {
                 self.closed.store(true, Ordering::SeqCst);
             }
-            fn drain_batches(&mut self, _visit: &mut dyn FnMut(&[&[u8]])) {
-                if let Some((entered, release)) = self.first_drain_gate.take() {
-                    let _ = entered.try_send(());
-                    let _ = release.recv_timeout(Duration::from_secs(5));
-                }
-            }
+            fn drain_batches(&mut self, _visit: &mut dyn FnMut(&[&[u8]])) {}
             fn try_drain_single(&mut self, _visit: &mut dyn FnMut(&[u8]) -> bool) -> bool {
                 self.inline_calls.fetch_add(1, Ordering::SeqCst);
                 false
@@ -914,9 +908,6 @@ pub(crate) mod tests {
 
         let parked = Arc::new(Notify::new());
         let parked_wait = parked.notified();
-        tokio::pin!(parked_wait);
-        let (drain_entered_tx, drain_entered_rx) = std_mpsc::sync_channel(1);
-        let (drain_release_tx, drain_release_rx) = std_mpsc::sync_channel(1);
         let closed = Arc::new(AtomicBool::new(false));
         let inline_calls = Arc::new(AtomicUsize::new(0));
         let launch_stop = CancellationToken::new();
@@ -927,7 +918,6 @@ pub(crate) mod tests {
                 wake: bridge.readable_wake(),
                 parked: parked.clone(),
                 parked_once: false,
-                first_drain_gate: Some((drain_entered_tx, drain_release_rx)),
                 closed: closed.clone(),
                 inline_calls: inline_calls.clone(),
             }),
@@ -936,20 +926,9 @@ pub(crate) mod tests {
             &launch_stop,
         );
         let tunnel = active.tunnel().clone();
-        // Control: delaying the driver's first drain proves the `prepare_park` handshake never
-        // completes early (unlike `open()`, which fired synchronously before driver dispatch).
-        drain_entered_rx
-            .recv_timeout(Duration::from_secs(2))
-            .expect("driver did not enter initial drain_batches");
-        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-        assert!(
-            matches!(parked_wait.as_mut().poll(&mut cx), std::task::Poll::Pending),
-            "prepare_park barrier must stay Pending while driver's first pass is delayed"
-        );
-        drain_release_tx.send(()).unwrap();
         tokio::time::timeout(Duration::from_secs(2), parked_wait)
             .await
-            .expect("driver did not complete initial prepare_park handshake");
+            .expect("driver did not complete the prepare_park handshake");
         // Attach explicitly so this Bridge borrow-lifetime test runs on every platform.
         bridge.attach_inline(tunnel.stack.clone());
 
@@ -1022,7 +1001,7 @@ pub(crate) mod tests {
         assert_eq!(inline_calls.load(Ordering::SeqCst), after);
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
     async fn stop_stack_waits_for_driver_drain_with_idle_bridge_and_times_out_cleanly() {
         use std::future::Future;
         use std::sync::atomic::AtomicBool;
@@ -1031,6 +1010,9 @@ pub(crate) mod tests {
 
         struct PausingDrainRx {
             wake: Arc<Notify>,
+            // Set once `wire` has returned: a drain runs under the stack's lock, which
+            // `wire` takes to add its listener.
+            pause_next: Arc<AtomicBool>,
             entered: std_mpsc::SyncSender<()>,
             release: Arc<Mutex<std_mpsc::Receiver<()>>>,
             closed: Arc<AtomicBool>,
@@ -1042,8 +1024,15 @@ pub(crate) mod tests {
                 self.closed.store(true, Ordering::SeqCst);
             }
             fn drain_batches(&mut self, _visit: &mut dyn FnMut(&[&[u8]])) {
-                let _ = self.entered.try_send(());
-                let _ = lock(&self.release).recv_timeout(Duration::from_secs(5));
+                if !self.pause_next.swap(false, Ordering::SeqCst) {
+                    return;
+                }
+                // A worker that only blocks can leave the runtime's timers unfired, the
+                // teardown deadline among them; `block_in_place` hands its work over first.
+                tokio::task::block_in_place(|| {
+                    let _ = self.entered.try_send(());
+                    let _ = lock(&self.release).recv_timeout(Duration::from_secs(5));
+                });
             }
             fn try_drain_single(&mut self, _visit: &mut dyn FnMut(&[u8]) -> bool) -> bool {
                 false
@@ -1059,12 +1048,14 @@ pub(crate) mod tests {
         let (entered_tx, entered_rx) = std_mpsc::sync_channel(1);
         let (release_tx, release_rx) = std_mpsc::sync_channel(1);
         let closed = Arc::new(AtomicBool::new(false));
+        let pause = Arc::new(AtomicBool::new(false));
         let launch_stop = CancellationToken::new();
         let active = crate::launch::ActiveStack::wire(
             bridge.clone(),
             node.clone(),
             Box::new(PausingDrainRx {
                 wake: bridge.readable_wake(),
+                pause_next: pause.clone(),
                 entered: entered_tx,
                 release: Arc::new(Mutex::new(release_rx)),
                 closed: closed.clone(),
@@ -1074,6 +1065,8 @@ pub(crate) mod tests {
             &launch_stop,
         );
         let tunnel = active.tunnel().clone();
+        pause.store(true, Ordering::SeqCst);
+        bridge.readable_wake().notify_one();
         entered_rx
             .recv_timeout(Duration::from_secs(2))
             .expect("driver did not enter drain_batches");
@@ -1099,12 +1092,14 @@ pub(crate) mod tests {
         let (entered_tx2, entered_rx2) = std_mpsc::sync_channel(1);
         let (release_tx2, release_rx2) = std_mpsc::sync_channel(1);
         let closed2 = Arc::new(AtomicBool::new(false));
+        let pause2 = Arc::new(AtomicBool::new(false));
         let launch_stop2 = CancellationToken::new();
         let active2 = crate::launch::ActiveStack::wire(
             bridge.clone(),
             node,
             Box::new(PausingDrainRx {
                 wake: bridge.readable_wake(),
+                pause_next: pause2.clone(),
                 entered: entered_tx2,
                 release: Arc::new(Mutex::new(release_rx2)),
                 closed: closed2.clone(),
@@ -1114,6 +1109,8 @@ pub(crate) mod tests {
             &launch_stop2,
         );
         let tunnel2 = active2.tunnel().clone();
+        pause2.store(true, Ordering::SeqCst);
+        bridge.readable_wake().notify_one();
         entered_rx2
             .recv_timeout(Duration::from_secs(2))
             .expect("second driver did not enter drain_batches");

@@ -2,7 +2,8 @@
 //! every tracked file, its name included, and in commit messages, and so does a link to a module or
 //! script file, or to a repository's raw file, unless `xtask/mitm-links.txt` lists its prefix.
 //! `vendor/` apart from the project's own `PATCHES.md`, the content of files that are not UTF-8
-//! (binary data), and this file and `module_marks.rs`, which spell both out, are not read.
+//! (binary data), the CA bundle, and this file and `module_marks.rs`, which spell both out, are not
+//! read.
 //!
 //! MITM and module sources, tests and fixtures, the tracked files whose path has `mitm` or `module`
 //! in it, are also held to names nobody owns: a host there must be a reserved name (`a.test`,
@@ -16,6 +17,8 @@ use crate::module_marks::{ALLOWED_LINKS, LINK_RULE, MARK_RULE, is_reserved, mark
 use crate::public_tree::tracked;
 
 const SPELLED_OUT: &[&str] = &["xtask/src/mitm_fixtures.rs", "xtask/src/module_marks.rs"];
+/// Tracked empty; a release build downloads Mozilla's bundle, links and all, over it.
+const CA_BUNDLE: &str = "assets/ca-certificates.crt";
 const ALLOW_FILE: &str = "xtask/mitm-hosts.txt";
 const LINK_FILE: &str = "xtask/mitm-links.txt";
 
@@ -41,7 +44,9 @@ fn is_scoped(path: &str) -> bool {
 }
 
 fn is_read(path: &str) -> bool {
-    !SPELLED_OUT.contains(&path) && (!path.starts_with("vendor/") || path == "vendor/PATCHES.md")
+    path != CA_BUNDLE
+        && !SPELLED_OUT.contains(&path)
+        && (!path.starts_with("vendor/") || path == "vendor/PATCHES.md")
 }
 
 fn is_notice(path: &str) -> bool {
@@ -462,13 +467,14 @@ mod tests {
     }
 
     #[test]
-    fn the_scan_reads_names_and_the_patch_notes_but_no_upstream_source() {
+    fn the_scan_reads_names_and_the_patch_notes_but_no_upstream_source_or_ca_bundle() {
         let paths = [
             "docs/fmz200/a.txt",
             "assets/FMZ200.png",
             "vendor/PATCHES.md",
             "vendor/quinn/src/lib.rs",
             "xtask/src/module_marks.rs",
+            CA_BUNDLE,
         ];
         let read = |path: &str| match path {
             "assets/FMZ200.png" => None,

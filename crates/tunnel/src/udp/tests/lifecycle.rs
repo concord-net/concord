@@ -172,12 +172,14 @@ impl Outbound for GateOutbound {
         _cx: &DialCx<'_>,
         _hint: &Address,
     ) -> io::Result<Arc<dyn PacketSession>> {
+        // Registered before the dial is counted: a test releases it on seeing the count, and
+        // `notify_waiters` keeps nothing for a later waiter.
+        let released = self.release.notified();
+        tokio::pin!(released);
+        released.as_mut().enable();
         self.dials.fetch_add(1, Ordering::SeqCst);
         tokio::time::sleep(self.delay).await;
         if self.paused.load(Ordering::Acquire) {
-            let released = self.release.notified();
-            tokio::pin!(released);
-            released.as_mut().enable();
             self.entered.notify_waiters();
             released.await;
         }

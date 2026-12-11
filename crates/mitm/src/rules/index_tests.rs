@@ -184,7 +184,17 @@ fn a_case_insensitive_pattern_is_found_in_any_case() {
 }
 
 #[test]
-fn only_case_insensitive_patterns_go_to_the_folded_automaton() {
+fn capitals_a_class_lists_are_found_in_the_url_as_written() {
+    let rules = rules_of(&[r"^https://a\.test/[QZ]x"]);
+    assert!(rules.index_of_url_rewrites().always().is_empty());
+    for url in ["https://a.test/Qx", "https://a.test/Zx"] {
+        assert_eq!(naive(&rules, url).len(), 1, "{url}");
+        assert_eq!(indexed(&rules, url), naive(&rules, url), "{url}");
+    }
+}
+
+#[test]
+fn literals_are_found_whatever_case_the_pattern_and_the_url_use() {
     let patterns = [
         r"^https://API\.Mixed\.test/v1",
         r"(?i)^https://www\.example\.org/promotions/summer-sale/banner",
@@ -197,8 +207,7 @@ fn only_case_insensitive_patterns_go_to_the_folded_automaton() {
     ];
     let rules = rules_of(&patterns);
     let index = rules.index_of_url_rewrites();
-    assert_eq!(index.literal_owners(false), [0, 3, 7]);
-    assert_eq!(index.literal_owners(true), [1, 2, 4, 5, 6]);
+    assert_eq!(index.literal_owners(), [0, 1, 2, 3, 4, 5, 6, 7]);
     for url in [
         "https://API.Mixed.test/v1",
         "https://api.mixed.test/v1",

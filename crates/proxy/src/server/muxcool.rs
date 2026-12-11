@@ -3,6 +3,7 @@
 //! opens is a TCP request or a UDP association of its own, and XUDP is its UDP session.
 
 use std::collections::HashMap;
+use std::convert::Infallible;
 use std::io;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -15,8 +16,8 @@ use tokio::io::{
     AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, DuplexStream, ReadBuf, ReadHalf,
     WriteHalf, split,
 };
-use tokio::sync::{Mutex as AsyncMutex, MutexGuard as AsyncMutexGuard, Semaphore};
-use tokio_util::sync::{CancellationToken, DropGuard};
+use tokio::sync::{Mutex as AsyncMutex, MutexGuard as AsyncMutexGuard, Semaphore, oneshot};
+use tokio_util::sync::DropGuard;
 
 use super::flows;
 use super::mux::Mux;
@@ -43,13 +44,18 @@ type Writer = Arc<AsyncMutex<WriteHalf<BoxStream>>>;
 type Sessions = Arc<Mutex<HashMap<u16, Session>>>;
 type WeakSessions = Weak<Mutex<HashMap<u16, Session>>>;
 type Pipe = Arc<AsyncMutex<WriteHalf<DuplexStream>>>;
+/// Resolves when its session is dropped. Not the session's token: a wait on that takes a lock
+/// each time, and a pump waits once a frame.
+type Ended = oneshot::Receiver<Infallible>;
 
 struct Session {
     to: Delivery,
     /// Which session under its id this is, so that a pump ends only its own.
     generation: u64,
     /// Dropped when the session ends or is replaced, stopping its pump's reads and waits for
-    /// the connection, and what carries a TCP session.
+    /// the connection.
+    _pump: oneshot::Sender<Infallible>,
+    /// Dropped with it, stopping what carries a TCP session.
     _stop: DropGuard,
 }
 
@@ -225,9 +231,11 @@ impl Conn {
         self.generations += 1;
         let generation = self.generations;
         let session_stop = self.cx.tasks.child_token();
+        let (pump_stop, ended) = oneshot::channel();
         let session = Session {
             to: to.clone(),
             generation,
+            _pump: pump_stop,
             _stop: session_stop.clone().drop_guard(),
         };
         let old = lock(&self.sessions).insert(id, session);
@@ -241,8 +249,8 @@ impl Conn {
         };
         let inbound = self.inbound.clone();
         if network == NETWORK_TCP {
-            let session_cx = with_tasks(&self.cx, self.cx.tasks.with_stop(session_stop.clone()));
-            self.cx.tasks.spawn(pump.tcp(session_stop));
+            let session_cx = with_tasks(&self.cx, self.cx.tasks.with_stop(session_stop));
+            self.cx.tasks.spawn(pump.tcp(ended));
             flows::tcp(
                 Box::new(near),
                 destination.clone(),
@@ -252,7 +260,7 @@ impl Conn {
                 &self.mux,
             );
         } else {
-            self.cx.tasks.spawn(pump.udp(session_stop));
+            self.cx.tasks.spawn(pump.udp(ended));
             let frames = AddrFrames(VMESS);
             let association = packets::serve(
                 Box::new(near),
@@ -371,7 +379,7 @@ struct Pump {
 
 impl Pump {
     /// `writeFrame` (`mux.go:257-279`).
-    async fn tcp(self, stopped: CancellationToken) {
+    async fn tcp(self, mut ended: Ended) {
         let Pump {
             id,
             generation,
@@ -387,24 +395,24 @@ impl Pump {
                     Ok(0) | Err(_) => break,
                     Ok(n) => chunk.get(..n).unwrap_or_default(),
                 },
-                () = stopped.cancelled() => return,
+                _ = &mut ended => return,
             };
             frame.clear();
             frame.extend_from_slice(&mux_min_frame_header(id, STATUS_KEEP, OPTION_DATA));
             frame.extend_from_slice(&(data.len() as u16).to_be_bytes());
             frame.extend_from_slice(data);
-            let Some(mut connection) = turn(&writer, &stopped).await else {
+            let Some(mut connection) = turn(&writer, &mut ended).await else {
                 return;
             };
             if send(&mut connection, &frame).await.is_err() {
                 break;
             }
         }
-        finish(id, generation, &writer, &sessions, &stopped).await;
+        finish(id, generation, &writer, &sessions, &mut ended).await;
     }
 
     /// `writePacketFrame` (`mux.go:298-330`), from the frames `AddrFrames` encodes.
-    async fn udp(self, stopped: CancellationToken) {
+    async fn udp(self, mut ended: Ended) {
         let Pump {
             id,
             generation,
@@ -424,7 +432,7 @@ impl Pump {
             };
             let Some((to, len)) = (tokio::select! {
                 pkt = read_pkt => pkt,
-                () = stopped.cancelled() => return,
+                _ = &mut ended => return,
             }) else {
                 break;
             };
@@ -440,14 +448,14 @@ impl Pump {
             frame.extend_from_slice(&addr);
             frame.extend_from_slice(&len.to_be_bytes());
             frame.extend_from_slice(&payload);
-            let Some(mut connection) = turn(&writer, &stopped).await else {
+            let Some(mut connection) = turn(&writer, &mut ended).await else {
                 return;
             };
             if send(&mut connection, &frame).await.is_err() {
                 break;
             }
         }
-        finish(id, generation, &writer, &sessions, &stopped).await;
+        finish(id, generation, &writer, &sessions, &mut ended).await;
     }
 }
 
@@ -459,9 +467,9 @@ async fn finish(
     generation: u64,
     writer: &Writer,
     sessions: &WeakSessions,
-    stopped: &CancellationToken,
+    ended: &mut Ended,
 ) {
-    let Some(mut connection) = turn(writer, stopped).await else {
+    let Some(mut connection) = turn(writer, ended).await else {
         return;
     };
     let removed = sessions.upgrade().and_then(|sessions| {
@@ -477,15 +485,16 @@ async fn finish(
     }
 }
 
-/// `None` if the session ends first, so a client that reads nothing keeps no ended session.
+/// `None` once the session has ended, even with the connection free: a replaced session's data
+/// would reach the one now under its id.
 async fn turn<'a>(
     writer: &'a Writer,
-    stopped: &CancellationToken,
+    ended: &mut Ended,
 ) -> Option<AsyncMutexGuard<'a, WriteHalf<BoxStream>>> {
     tokio::select! {
         biased;
+        _ = ended => None,
         connection = writer.lock() => Some(connection),
-        () = stopped.cancelled() => None,
     }
 }
 
@@ -525,6 +534,7 @@ mod tests {
     use concord_test_support::notified_until;
     use tokio::io::DuplexStream;
     use tokio::sync::{Notify, oneshot};
+    use tokio_util::sync::CancellationToken;
 
     use concord_transport::server::AuthHandle;
 
@@ -871,6 +881,7 @@ mod tests {
                 destination: Address::new("example.com", ECHO),
             },
             generation,
+            _pump: oneshot::channel().0,
             _stop: CancellationToken::new().drop_guard(),
         }
     }
@@ -882,8 +893,8 @@ mod tests {
         let (mut client, server) = tokio::io::duplex(64);
         let (read, write) = split(Box::new(server) as BoxStream);
         let writer: Writer = Arc::new(AsyncMutex::new(write));
-        let live = CancellationToken::new();
-        finish(1, 1, &writer, &Arc::downgrade(&sessions), &live).await;
+        let (_live, mut ended) = oneshot::channel();
+        finish(1, 1, &writer, &Arc::downgrade(&sessions), &mut ended).await;
         assert!(lock(&sessions).get(&1).is_some_and(|s| s.generation == 2));
         drop((read, writer));
         let mut sent = Vec::new();
@@ -933,7 +944,8 @@ mod tests {
         let writer: Writer = Arc::new(AsyncMutex::new(write));
         let weak_for_task = weak.clone();
         let task = tokio::spawn(async move {
-            finish(1, 1, &writer, &weak_for_task, &CancellationToken::new()).await;
+            let (_live, mut ended) = oneshot::channel();
+            finish(1, 1, &writer, &weak_for_task, &mut ended).await;
         });
         within(
             Duration::from_secs(1),
@@ -1433,6 +1445,10 @@ mod tests {
     }
 
     async fn stalled(write_budget: usize) -> Stalled {
+        stalled_on(write_budget, &datagram(1)).await
+    }
+
+    async fn stalled_on(write_budget: usize, opening: &[u8]) -> Stalled {
         let echo = Echo::default();
         let tracked = Tracked::new();
         let cx = inbound_cx_on(Arc::new(echo.clone()), tracked.tasks.clone());
@@ -1442,7 +1458,7 @@ mod tests {
         let write_blocked = server.write_blocked.clone();
         let write_waker = server.write_waker.clone();
         tokio::spawn(serving(cx, Box::new(server)));
-        client.write_all(&datagram(1)).await.unwrap();
+        client.write_all(opening).await.unwrap();
         idle().await;
         assert!(
             write_blocked.load(Ordering::Acquire),
@@ -1518,6 +1534,101 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_session_replaced_under_its_id_sends_nothing_more() {
+        let tcp = Address::new("echo.example", ECHO);
+        for (network, to, from) in [(NETWORK_UDP, dns(), Some(dns())), (NETWORK_TCP, tcp, None)] {
+            let open = |data: &[u8]| frame(1, STATUS_NEW, Some((network, &to)), Some(data));
+            // Repeated, as the old pump reads what it has left only half the time.
+            for _ in 0..16 {
+                let mut conn = stalled_on(0, &open(b"q")).await;
+                for data in [b"old", b"too"] {
+                    let more = frame(1, STATUS_KEEP, None, Some(data));
+                    conn.client.write_all(&more).await.unwrap();
+                }
+                idle().await;
+                // Opened without data, so that the connection is free when the old pump asks.
+                let replacement = frame(1, STATUS_NEW, Some((network, &to)), None);
+                conn.client.write_all(&replacement).await.unwrap();
+                idle().await;
+                conn.write_budget.store(usize::MAX, Ordering::Release);
+                if let Some(waker) = lock(&conn.write_waker).take() {
+                    waker.wake();
+                }
+                let begun = soon(&mut conn.client).await;
+                assert_eq!(begun, Some(keep(1, from.clone(), b"q")));
+                idle().await;
+                let data = frame(1, STATUS_KEEP, None, Some(b"new"));
+                conn.client.write_all(&data).await.unwrap();
+                let answer = soon(&mut conn.client).await;
+                assert_eq!(answer, Some(keep(1, from.clone(), b"new")));
+                let more = soon(&mut conn.client).await;
+                assert_eq!(more, None, "the replaced session sent more");
+            }
+        }
+    }
+
+    /// The next frame, or `None` if the server sends none before every task is waiting.
+    async fn soon(conn: &mut DuplexStream) -> Option<Frame> {
+        tokio::time::timeout(Duration::from_millis(1), next(conn))
+            .await
+            .ok()
+    }
+
+    /// A pump of session 1 with data to send, waiting for the connection the guard holds.
+    async fn waiting_pump() -> (
+        Sessions,
+        tokio::sync::OwnedMutexGuard<WriteHalf<BoxStream>>,
+        tokio::task::JoinHandle<()>,
+        DuplexStream,
+    ) {
+        let (client, server) = tokio::io::duplex(64);
+        let (_, write) = split(Box::new(server) as BoxStream);
+        let writer: Writer = Arc::new(AsyncMutex::new(write));
+        let held = writer.clone().lock_owned().await;
+        let (stop, ended) = oneshot::channel();
+        let sessions: Sessions = Arc::default();
+        lock(&sessions).insert(
+            1,
+            Session {
+                _pump: stop,
+                ..session(1)
+            },
+        );
+        let (mut near, far) = tokio::io::duplex(64);
+        near.write_all(b"data").await.unwrap();
+        let pump = Pump {
+            id: 1,
+            generation: 1,
+            far: split(far).0,
+            writer,
+            sessions: Arc::downgrade(&sessions),
+        };
+        let task = tokio::spawn(pump.tcp(ended));
+        idle().await;
+        (sessions, held, task, client)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_waiting_pump_ends_with_its_connections_session_table() {
+        let (sessions, _held, pump, _client) = waiting_pump().await;
+        assert!(!pump.is_finished());
+        drop(sessions);
+        idle().await;
+        assert!(pump.is_finished());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_ended_pump_leaves_the_connection_freed_as_it_ends() {
+        let (sessions, held, pump, mut client) = waiting_pump().await;
+        drop(sessions);
+        drop(held);
+        pump.await.unwrap();
+        let mut sent = Vec::new();
+        client.read_to_end(&mut sent).await.unwrap();
+        assert_eq!(sent, b"", "an ended session sent data");
     }
 
     #[tokio::test(start_paused = true)]

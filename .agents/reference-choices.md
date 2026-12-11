@@ -152,6 +152,10 @@ confirming it with a run.
 
 Concord already takes these from the references; keep them unless the reference moves.
 
+- [language-neutral] **An age secret key** is read only with its upper-case prefix, as mihomo reads it: its
+  `metacubex/age 20260603010618` takes `AGE-SECRET-KEY-1` (X25519) and `AGE-SECRET-KEY-PQ-1` (post-quantum)
+  (`parse.go:55-58`) and rejects an all-lowercase key. Concord takes only the X25519 one.
+  `a_lowercased_secret_key_is_rejected` holds the lowercase rejection.
 - [language-neutral] **HTTP/2 client liveness** follows the Go HTTP/2 clients mihomo runs: the idle timer restarts
   on every frame read, and when it fires a PING goes out and the connection closes if it is not answered. gun, XHTTP
   and MASQUE run on `metacubex/http v0.1.8` (`h2_bundle.go:9572-9580`), h2mux's sing-mux `v0.3.12` on

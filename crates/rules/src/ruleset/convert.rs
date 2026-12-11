@@ -1,5 +1,7 @@
 //! `rule_set.compile` and `rule_set.dump`: text or YAML to `.mrs`, and `.mrs` back to text.
 
+use std::borrow::Cow;
+
 use concord_common::budget::{BudgetExceeded, ByteBudget, DEFAULT_MRS_INFLATE_LIMIT};
 use concord_common::cidr::{IpCidrSet, parse_prefix};
 use serde_json::Value;
@@ -71,7 +73,7 @@ fn yaml_string_list(value: &Value) -> Option<Option<Vec<String>>> {
     }
 }
 
-fn rule_set_entries(buf: &[u8]) -> (Format, Vec<String>) {
+pub(super) fn rule_set_entries(buf: &[u8]) -> (Format, Vec<String>) {
     if let Ok(text) = std::str::from_utf8(buf)
         && let Ok(parsed) = concord_config::yaml::parse_document_plain(text)
     {
@@ -103,64 +105,105 @@ fn rule_set_entries(buf: &[u8]) -> (Format, Vec<String>) {
     )
 }
 
-fn parse_cidr(entry: &str) -> Option<String> {
-    if parse_prefix(entry).is_some() {
-        return Some(entry.to_string());
+pub(super) fn is_cidr(entry: &str) -> bool {
+    parse_prefix(entry).is_some() || entry.parse::<std::net::IpAddr>().is_ok()
+}
+
+/// A bare address as the prefix an IP set takes.
+pub(super) fn as_prefix(entry: &str) -> Cow<'_, str> {
+    if entry.contains('/') {
+        return entry.into();
     }
-    let ip: std::net::IpAddr = entry.parse().ok()?;
-    Some(format!("{ip}/{}", if ip.is_ipv4() { 32 } else { 128 }))
+    match entry.parse::<std::net::IpAddr>() {
+        Ok(ip) => format!("{ip}/{}", if ip.is_ipv4() { 32 } else { 128 }).into(),
+        Err(_) => entry.into(),
+    }
+}
+
+/// Whether bare lines hold domains, IP ranges, or both; `None` when a line is a rule.
+pub(super) fn bare_kinds(
+    entries: impl IntoIterator<Item = impl AsRef<str>>,
+) -> Option<(bool, bool)> {
+    let (mut domains, mut cidrs) = (false, false);
+    for entry in entries {
+        let entry = entry.as_ref();
+        if entry.contains(',') {
+            return None;
+        }
+        if is_cidr(entry) {
+            cidrs = true;
+        } else {
+            domains = true;
+        }
+    }
+    Some((domains, cidrs))
 }
 
 fn plain_domain(value: &str) -> bool {
     !value.is_empty() && !value.starts_with('.') && !value.contains(['+', '*', '/'])
 }
 
-fn classify_classical(entries: &[String]) -> (Behavior, Vec<String>) {
-    let mut domains = Vec::new();
-    let mut cidrs = Vec::new();
-    for entry in entries {
-        let Some((rule_type, value)) = entry.split_once(',') else {
-            return (Behavior::Classical, Vec::new());
-        };
-        if value.contains(',') {
-            return (Behavior::Classical, Vec::new());
-        }
-        let value = value.trim();
-        match rule_type.trim().to_uppercase().as_str() {
-            "DOMAIN" if plain_domain(value) => domains.push(value.to_string()),
-            "DOMAIN-SUFFIX" if plain_domain(value) => domains.push(format!("+.{value}")),
-            "IP-CIDR" | "IP-CIDR6" if parse_prefix(value).is_some() => {
-                cidrs.push(value.to_string())
-            }
-            _ => return (Behavior::Classical, Vec::new()),
-        }
+/// The set a rule line fits in if every line fits the same one, and its entry there.
+fn narrow(line: &str) -> Option<(Behavior, bool, &str)> {
+    let (rule_type, value) = line.split_once(',')?;
+    if value.contains(',') {
+        return None;
     }
-    if cidrs.is_empty() {
-        (Behavior::Domain, domains)
-    } else if domains.is_empty() {
-        (Behavior::IpCidr, cidrs)
+    let (rule_type, value) = (rule_type.trim(), value.trim());
+    let is = |name: &str| rule_type.eq_ignore_ascii_case(name);
+    if (is("DOMAIN") || is("DOMAIN-SUFFIX")) && plain_domain(value) {
+        Some((Behavior::Domain, is("DOMAIN-SUFFIX"), value))
+    } else if (is("IP-CIDR") || is("IP-CIDR6")) && parse_prefix(value).is_some() {
+        Some((Behavior::IpCidr, false, value))
     } else {
-        (Behavior::Classical, Vec::new())
+        None
     }
+}
+
+/// A list of rule lines as the narrowest set that holds it, with that set's entries.
+pub(super) fn classify_classical<I>(lines: impl Fn() -> I) -> (Behavior, Vec<String>)
+where
+    I: Iterator,
+    I::Item: AsRef<str>,
+{
+    let classical = (Behavior::Classical, Vec::new());
+    let mut found = None;
+    for line in lines() {
+        let Some((behavior, ..)) = narrow(line.as_ref()) else {
+            return classical;
+        };
+        if found.replace(behavior).is_some_and(|old| old != behavior) {
+            return classical;
+        }
+    }
+    let entries = lines()
+        .filter_map(|line| {
+            let (_, suffix, value) = narrow(line.as_ref())?;
+            Some(if suffix {
+                format!("+.{value}")
+            } else {
+                value.to_string()
+            })
+        })
+        .collect();
+    (found.unwrap_or(Behavior::Domain), entries)
 }
 
 pub(super) fn classify(entries: &[String]) -> Result<(Behavior, Vec<String>), CompileSetError> {
     if entries.is_empty() {
         return Err(CompileSetError::Empty);
     }
-    if entries.iter().any(|entry| entry.contains(',')) {
-        return Ok(classify_classical(entries));
-    }
-    let cidrs: Vec<String> = entries
-        .iter()
-        .filter_map(|entry| parse_cidr(entry))
-        .collect();
-    if cidrs.is_empty() {
-        Ok((Behavior::Domain, entries.to_vec()))
-    } else if cidrs.len() == entries.len() {
-        Ok((Behavior::IpCidr, cidrs))
-    } else {
-        Err(CompileSetError::Mixed)
+    match bare_kinds(entries) {
+        None => Ok(classify_classical(|| entries.iter())),
+        Some((_, false)) => Ok((Behavior::Domain, entries.to_vec())),
+        Some((false, true)) => Ok((
+            Behavior::IpCidr,
+            entries
+                .iter()
+                .map(|entry| as_prefix(entry).into_owned())
+                .collect(),
+        )),
+        Some((true, true)) => Err(CompileSetError::Mixed),
     }
 }
 

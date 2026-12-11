@@ -514,8 +514,8 @@ fn a_module_s_rule_sets_become_providers_of_their_own_behavior_and_format() {
     assert_eq!(
         kinds,
         [
-            (RuleBehavior::IpCidr, RuleFormat::Mrs),
-            (RuleBehavior::Domain, RuleFormat::DomainSet),
+            (Some(RuleBehavior::IpCidr), Some(RuleFormat::Mrs)),
+            (Some(RuleBehavior::Domain), Some(RuleFormat::DomainSet)),
         ]
     );
 }

@@ -153,13 +153,14 @@ impl RuleEnv for DnsRules {
             .rule_sets
             .get(name)
             .ok_or_else(|| format!("not found rule-set: {name}"))?;
-        if handle.behavior() == concord_rules::Behavior::Domain {
+        if handle.declared() == Some(concord_rules::Behavior::Domain) {
             return Err(format!(
                 "rule provider type error, expect ipcidr,actual {}",
-                handle.behavior().name()
+                concord_rules::Behavior::Domain.name()
             )
             .into());
         }
+        handle.use_for_ip();
         Ok(Arc::new(RuleSetIp(handle, self.geo.clone())))
     }
 }

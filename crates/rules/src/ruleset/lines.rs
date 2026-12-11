@@ -20,6 +20,11 @@ pub(crate) fn yaml_items(buf: &[u8]) -> Result<impl Iterator<Item = Cow<'_, str>
     Ok(lines.filter_map(item_in))
 }
 
+pub(crate) fn has_head(buf: &[u8]) -> bool {
+    buf.split_inclusive(|b| *b == b'\n')
+        .any(|line| line.ends_with(b"\n") && is_head(String::from_utf8_lossy(line).trim()))
+}
+
 fn item_in(line: &[u8]) -> Option<Cow<'_, str>> {
     let item = match String::from_utf8_lossy(line) {
         Cow::Borrowed(text) => item_of(text.trim())?,

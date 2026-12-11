@@ -518,6 +518,14 @@ A `domain` rule provider takes `format: domain-set`, Concord's own name for Surg
 `text` does, but for one difference: a leading dot, as in `.example.com`, covers `example.com` itself too, where
 mihomo's `text` reads it as the names under `example.com` only (Clash writes the Surge meaning `+.example.com`).
 
+A rule provider may leave out `behavior` and `format`. mihomo requires `behavior` and reads a missing `format` as
+`yaml`; Concord reads both from the content: the `.mrs` header, a `payload:` or `rules:` key, or else a text list.
+Lines that are rules make a `classical` set, unless they are all `DOMAIN` and `DOMAIN-SUFFIX` (a `domain` set) or all
+`IP-CIDR` (an `ipcidr` set). Bare lines make a `domain` or `ipcidr` set; a list that mixes the two matches both and is
+reported as `classical`. A download that starts with `<`, or a YAML document with neither key, is refused. Declared
+values are used as mihomo uses them. Inside a `classical` rule set, `RULE-SET` can only name a set that declares
+`behavior: domain` or `ipcidr`. `format: domain-set` is never inferred.
+
 MITM header and body rewrites take two conditions of Concord's own after the URL, beyond Surge's form:
 `request-head <re>`, and on an `http-response` rule `response-head <re>`. Each is matched against a head as Quantumult
 X's `url-and-header` reads it: the request or status line, then every header as `Name: value`, each line ending in CRLF.

@@ -4,6 +4,8 @@ use std::sync::atomic::{AtomicI32, Ordering};
 
 use concord_common::{Network, ProcessInfo};
 
+use super::{Bound, closest_bind};
+
 const XSO_SOCKET: u32 = 0x1;
 const XSO_INPCB: u32 = 0x10;
 const INP_IPV4: u8 = 0x1;
@@ -90,13 +92,6 @@ fn local_addr(port: u16, flags: u8, addr: &[u8]) -> Option<(SocketAddr, bool)> {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Bound {
-    Exactly,
-    /// A UDP socket bound to the unspecified address, which answers when no socket has `src`.
-    Wildcard,
-}
-
 fn bound(local: SocketAddr, v4: bool, network: Network, src: SocketAddr) -> Option<Bound> {
     if local.port() != src.port() || v4 != src.is_ipv4() {
         None
@@ -110,14 +105,11 @@ fn bound(local: SocketAddr, v4: bool, network: Network, src: SocketAddr) -> Opti
 }
 
 pub fn select(sockets: &[Pcb], network: Network, src: SocketAddr) -> Option<u32> {
-    let with = |want| {
+    closest_bind(
         sockets
             .iter()
-            .find(|pcb| bound(pcb.local, pcb.v4, network, src) == Some(want))
-    };
-    with(Bound::Exactly)
-        .or_else(|| with(Bound::Wildcard))
-        .map(|pcb| pcb.pid)
+            .filter_map(|pcb| Some((bound(pcb.local, pcb.v4, network, src)?, pcb.pid))),
+    )
 }
 
 fn read_pcblist(network: Network) -> Option<Vec<u8>> {

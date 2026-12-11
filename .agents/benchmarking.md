@@ -446,6 +446,10 @@ target\release\concord-bench.exe run --mihomo mihomo.exe --core concord=concord:
 
 `--link` and `--tun` need Linux, so they are not available on Windows.
 
+Tests run as SYSTEM in the Windows VM can fail both bounds in `crates/platform/tests/timer_wake.rs` on an unchanged
+tree: the median 1 ms wait has read 8.0-9.1 ms against the 8 ms limit. Compare with the base before reading such a
+failure as a change's.
+
 In a Windows VM, protocols whose mihomo server paces itself with short timers are measured partly on how promptly
 Windows fires the server's timers, and that depends on the other processes, the core under test included. mieru over TCP
 sleeps 100 µs on the server after every 32 KiB it queues, and that sleep sets its per-session rate. The QUIC servers

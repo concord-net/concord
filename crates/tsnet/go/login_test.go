@@ -33,7 +33,7 @@ func trackLogin(t *testing.T, timeout time.Duration) *trackedLogin {
 	ctx, cancel := context.WithCancel(context.Background())
 	tr := &trackedLogin{}
 	tr.loginTracker = newLoginTracker(ctx,
-		func(context.Context) error {
+		func(context.Context, bool) error {
 			tr.requests.Add(1)
 			tr.mu.Lock()
 			defer tr.mu.Unlock()
@@ -171,6 +171,42 @@ func TestAnErrorFromTheControlServerFailsTheRequestAtOnce(t *testing.T) {
 	tr.wantPhase(t, ready("https://login.test/a"))
 }
 
+func TestARequestInFlightIsCancelledOnlyOnceItIsNoLongerWanted(t *testing.T) {
+	for name, c := range map[string]struct {
+		then func(*trackedLogin)
+		want error
+	}{
+		"a refusal arrives": {func(tr *trackedLogin) { tr.onError("invalid key") }, nil},
+		"a link arrives":    {func(tr *trackedLogin) { tr.onURL("https://login.test/a") }, nil},
+		"the node gets in":  {func(tr *trackedLogin) { tr.onState(ipn.Starting) }, context.Canceled},
+		"the host asks again": {func(tr *trackedLogin) {
+			tr.onError("invalid key")
+			_ = tr.login()
+		}, context.Canceled},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tr := trackLogin(t, time.Hour)
+			sent := make(chan context.Context, 2)
+			tr.request = func(ctx context.Context, asked bool) error {
+				if asked {
+					sent <- ctx
+				}
+				return nil
+			}
+			tr.onState(ipn.NeedsLogin)
+			tr.onError("invalid key")
+			if err := tr.login(); err != nil {
+				t.Fatal(err)
+			}
+			first := <-sent
+			c.then(tr)
+			if got := first.Err(); !errors.Is(got, c.want) {
+				t.Fatalf("the request's context says %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
 func TestAskingToLogInReplacesTheLinkTheNodeHas(t *testing.T) {
 	tr := trackLogin(t, time.Hour)
 	tr.onState(ipn.NeedsLogin)
@@ -222,24 +258,26 @@ func TestALoginThatWaitsForApprovalIsOver(t *testing.T) {
 	}
 }
 
-func TestTheBackendIsRestartedOnlyForAFreshLinkOrAfterALogout(t *testing.T) {
+func TestTheBackendIsRestartedOnlyWhenAskedForAFreshLinkOrAfterALogout(t *testing.T) {
 	yes := true
 	n := &node{cfg: nodeConfig{AuthKey: "tskey-auth-k", AcceptRoutes: &yes, ExitNode: "auto:any"}}
 	n.server = &tsnet.Server{Hostname: "laptop", ControlURL: "https://hs.test"}
 	for _, c := range []struct {
 		name      string
+		asked     bool
 		heldURL   string
 		loggedOut bool
 		restart   bool
 	}{
 		{name: "a registration under way"},
+		{name: "the host asks", asked: true, restart: true},
 		{name: "a link already held", heldURL: "https://hs.test/register/a", restart: true},
 		{name: "after a logout", loggedOut: true, restart: true},
 	} {
 		current := ipn.NewPrefs()
 		current.LoggedOut = c.loggedOut
 		current.RouteAll = false
-		options, restart := n.restartOptions(c.heldURL, current)
+		options, restart := n.restartOptions(c.asked, c.heldURL, current)
 		if restart != c.restart {
 			t.Fatalf("%s: restart = %v", c.name, restart)
 		}

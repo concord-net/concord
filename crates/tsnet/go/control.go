@@ -129,6 +129,10 @@ func (n *node) request(raw []byte) (_ []byte, err error) {
 }
 
 func (b serverBackend) logout(ctx context.Context) error {
+	// First, so a core that dies during the logout does not join again at its next start.
+	if err := b.n.retireAuthKey(); err != nil {
+		return err
+	}
 	return b.n.server.Logout(ctx)
 }
 

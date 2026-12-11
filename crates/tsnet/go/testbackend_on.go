@@ -225,7 +225,7 @@ func (b harnessBackend) logout(ctx context.Context) error {
 	return b.h.lb.Logout(ctx, ipnauth.Self)
 }
 
-func (b harnessBackend) login(ctx context.Context) error {
+func (b harnessBackend) login(ctx context.Context, _ bool) error {
 	return b.h.lb.StartLoginInteractive(ctx)
 }
 
@@ -262,7 +262,7 @@ func (b *fakeBackend) setExitNodeIP(ctx context.Context, exitNode string) error 
 
 func (b *fakeBackend) logout(context.Context) error { return nil }
 
-func (b *fakeBackend) login(context.Context) error { return nil }
+func (b *fakeBackend) login(context.Context, bool) error { return nil }
 
 func (b *fakeBackend) loginError() string { return "" }
 

@@ -78,6 +78,10 @@ type node struct {
 	backend      localBackend
 	logins       *loginTracker
 	exitSet      atomic.Pointer[string]
+	// authKey is the key the server was started with, retired or not; see authkey.go.
+	authKey string
+	// signingIn is set while the backend asks to log in without that key.
+	signingIn atomic.Bool
 }
 
 var (
@@ -225,7 +229,7 @@ type localBackend interface {
 	setExitNode(context.Context, string) error
 	setExitNodeIP(context.Context, string) error
 	logout(context.Context) error
-	login(context.Context) error
+	login(ctx context.Context, asked bool) error
 	loginError() string
 	linkChanged()
 	dnsManager() (*dns.Manager, bool)
@@ -452,6 +456,7 @@ func (n *node) run() {
 		}
 		if msg.State != nil {
 			n.emit(C.CTS_EVENT_STATE, msg.State.String())
+			n.retireAuthKeyOnceIn(*msg.State)
 			n.logins.onState(*msg.State)
 		}
 		if tracker.onNotify(msg.State) {
@@ -530,6 +535,7 @@ func cts_start(config *C.char, length C.size_t, cb *C.cts_callbacks, why *C.char
 		SystemDialer:         dial,
 		SystemPacketListener: listenPacket,
 		TailnetDial:          n.via.dialTailnet,
+		WithholdAuthKey:      n.withholdAuthKey,
 		ExtraRootCAs:         roots,
 		LookupHook:           n.lookupAddrs,
 		UserLogf: func(format string, args ...any) {

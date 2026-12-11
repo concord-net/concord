@@ -41,8 +41,9 @@ type loginEvent struct {
 type loginTracker struct {
 	ctx     context.Context
 	timeout time.Duration
-	// request asks the control server for a new link, which arrives on the IPN bus.
-	request func(context.Context) error
+	// request asks the control server for a new link, which arrives on the IPN bus. asked
+	// says the host asked for it.
+	request func(ctx context.Context, asked bool) error
 	// lastError is what the control client last said went wrong, empty if nothing did.
 	lastError func() string
 	publish   func(loginEvent)
@@ -51,12 +52,13 @@ type loginTracker struct {
 	mu      sync.Mutex
 	current loginEvent
 	state   ipn.State
-	// settle ends the wait of the request in flight.
+	// settle cancels the latest request. A refusal or a link must not: either can arrive while the
+	// backend is still restarting for it.
 	settle context.CancelFunc
 	wg     sync.WaitGroup
 }
 
-func newLoginTracker(ctx context.Context, request func(context.Context) error, lastError func() string, publish func(loginEvent)) *loginTracker {
+func newLoginTracker(ctx context.Context, request func(context.Context, bool) error, lastError func() string, publish func(loginEvent)) *loginTracker {
 	return &loginTracker{
 		ctx:       ctx,
 		timeout:   loginTimeout,
@@ -74,7 +76,7 @@ func (t *loginTracker) onState(state ipn.State) {
 	switch state {
 	case ipn.NeedsLogin:
 		if t.current.Phase == loginIdle {
-			t.fetchLocked()
+			t.fetchLocked(false)
 		}
 	case ipn.Starting, ipn.Running, ipn.NeedsMachineAuth, ipn.Stopped:
 		if t.current.Phase != loginIdle {
@@ -109,15 +111,14 @@ func (t *loginTracker) login() error {
 		return errNoLoginNeeded
 	}
 	if t.current.Phase != loginFetching {
-		t.fetchLocked()
+		t.fetchLocked(true)
 	}
 	return nil
 }
 
 func (t *loginTracker) setLocked(next loginEvent) {
-	if next.Phase != loginFetching && t.settle != nil {
-		t.settle()
-		t.settle = nil
+	if next.Phase == loginIdle {
+		t.settleLocked()
 	}
 	if next == t.current {
 		return
@@ -126,7 +127,15 @@ func (t *loginTracker) setLocked(next loginEvent) {
 	t.publish(next)
 }
 
-func (t *loginTracker) fetchLocked() {
+func (t *loginTracker) settleLocked() {
+	if t.settle != nil {
+		t.settle()
+		t.settle = nil
+	}
+}
+
+func (t *loginTracker) fetchLocked(asked bool) {
+	t.settleLocked()
 	ctx, cancel := context.WithTimeout(t.ctx, t.timeout)
 	t.setLocked(loginEvent{Phase: loginFetching})
 	t.settle = cancel
@@ -134,24 +143,21 @@ func (t *loginTracker) fetchLocked() {
 	go func() {
 		defer t.wg.Done()
 		defer cancel()
-		err := t.request(ctx)
+		err := t.request(ctx, asked)
 		if err == nil {
 			<-ctx.Done()
-		}
-		if errors.Is(ctx.Err(), context.Canceled) {
-			return
 		}
 		var why string
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			if why = t.lastError(); why == "" {
 				why = "the control server sent no login link within " + t.timeout.String()
 			}
-		} else {
+		} else if err != nil {
 			why = err.Error()
 		}
 		t.mu.Lock()
 		defer t.mu.Unlock()
-		if t.current.Phase == loginFetching {
+		if !errors.Is(ctx.Err(), context.Canceled) && t.current.Phase == loginFetching {
 			t.setLocked(loginEvent{Phase: loginFailed, Error: why})
 		}
 	}()
@@ -166,7 +172,7 @@ func (t *loginTracker) wait() {
 
 func (n *node) newLogins() *loginTracker {
 	return newLoginTracker(n.ctx,
-		func(ctx context.Context) error { return n.backend.login(ctx) },
+		func(ctx context.Context, asked bool) error { return n.backend.login(ctx, asked) },
 		func() string { return n.backend.loginError() },
 		func(event loginEvent) {
 			text, _ := json.Marshal(event)
@@ -174,7 +180,7 @@ func (n *node) newLogins() *loginTracker {
 		})
 }
 
-func (b serverBackend) login(ctx context.Context) error {
+func (b serverBackend) login(ctx context.Context, asked bool) error {
 	n := b.n
 	lc, err := n.server.LocalClient()
 	if err != nil {
@@ -188,21 +194,23 @@ func (b serverBackend) login(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if options, restart := n.restartOptions(status.AuthURL, current); restart {
+	if options, restart := n.restartOptions(asked, status.AuthURL, current); restart {
 		if err := lc.Start(ctx, options); err != nil {
 			return err
 		}
+		n.signingIn.Store(true)
 	}
 	return lc.StartLoginInteractive(ctx)
 }
 
 // restartOptions says whether the backend is restarted before a link is asked for, and with
-// what: when it holds one already, which it would hand out again, or after a logout, which wipes
-// the node's settings with the profile, the control server's address among them. Otherwise a
-// restart would only cut short a registration under way, such as the one an auth key starts.
-// A restart never carries the key: it did not bring the node in, or the user logged the node out.
-func (n *node) restartOptions(heldURL string, current *ipn.Prefs) (ipn.Options, bool) {
-	if heldURL == "" && !current.LoggedOut {
+// what: when the host asks, so that it gets a link and not another try of a key that was refused;
+// when the backend holds a link already, which it would hand out again; and after a logout, which
+// wipes the node's settings with the profile, the control server's address among them. Otherwise
+// a restart would only cut short the registration an auth key starts. A restart never carries the
+// key.
+func (n *node) restartOptions(asked bool, heldURL string, current *ipn.Prefs) (ipn.Options, bool) {
+	if !asked && heldURL == "" && !current.LoggedOut {
 		return ipn.Options{}, false
 	}
 	prefs := current.Clone()

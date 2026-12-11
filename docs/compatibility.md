@@ -431,8 +431,13 @@ paths, fields, status codes, `Authorization: Bearer` secret and CORS. The differ
   hostname (matching the official Tailscale client) rather than the executable name. A node that needs a login (no
   `auth-key` and no saved login, a logout, or an expired key) asks the control server for a login URL; dials wait for
   it and then fail with it, or with the reason none came within 30 seconds, both logged at warning level. A failed
-  request is not repeated until the host calls `mesh.login`, which asks for a new URL. Hosts observe node state, the
-  login (`login.state`: `idle`, `fetching`, `ready` with `url`, or `failed` with `error`; it replaces `loginUrl`),
+  request is not repeated until the host calls `mesh.login`, which asks for a new URL without the configured
+  `auth-key`, also after the control server refused that key. After `mesh.logout`, or once a login URL has brought the
+  node in, that `auth-key` is not sent again, across reloads and restarts, until the profile names another (only the
+  last key set aside this way is remembered, so going back to an earlier one sends it); mihomo and sing-box send
+  theirs again at their next start. An `ephemeral` node forgets this with the rest of its state. Hosts observe node
+  state, the login (`login.state`: `idle`, `fetching`, `ready` with `url`, or `failed` with `error`; it replaces
+  `loginUrl`),
   peers and traffic counters through `mesh.status` and `mesh.watch` (reporting `stopped` when disabled; this replaces
   the removed `nodeLogin` event on `events.watch`, so hosts migrate from `events.watch`/`nodeLogin` to `mesh.watch`
   and `mesh.status`; traffic counters are sampled when status is read, a later read returns the sample, and a new

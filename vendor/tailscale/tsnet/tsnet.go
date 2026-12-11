@@ -338,6 +338,10 @@ type Server struct {
 	// NeedsLogin: Start does not call StartLoginInteractive itself.
 	HostLogin bool
 
+	// Concord: WithholdAuthKey, if set, is asked once Store is open whether Start leaves out
+	// the auth key, which is AuthKey or the one the environment names.
+	WithholdAuthKey func(store ipn.StateStore, authKey string) bool
+
 	initOnce            sync.Once
 	initErr             error
 	lb                  *ipnlocal.LocalBackend
@@ -1016,9 +1020,12 @@ func (s *Server) start() (reterr error) {
 	prefs.ControlURL = s.getControlURL()
 	prefs.RunWebClient = s.RunWebClient
 	prefs.AdvertiseTags = s.AdvertiseTags
-	authKey, err := s.resolveAuthKey()
-	if err != nil {
-		return fmt.Errorf("error resolving auth key: %w", err)
+	var authKey string
+	if s.WithholdAuthKey == nil || !s.WithholdAuthKey(s.Store, s.getAuthKey()) { // Concord
+		authKey, err = s.resolveAuthKey()
+		if err != nil {
+			return fmt.Errorf("error resolving auth key: %w", err)
+		}
 	}
 	err = lb.Start(ipn.Options{
 		UpdatePrefs: prefs,

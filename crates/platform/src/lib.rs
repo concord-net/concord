@@ -6,6 +6,7 @@
 mod accept;
 mod certs;
 mod clock;
+mod connected_udp;
 mod cpus;
 mod exhaustion;
 mod home;
@@ -52,6 +53,7 @@ use concord_common::{FlowKey, ProcessInfo, RawSocket};
 pub use accept::is_lost_connection;
 pub use certs::{certs_from_dirs, system_root_certs};
 pub use clock::{local_utc_offset, set_system_time};
+pub use connected_udp::{is_icmp_report, is_source_gone};
 pub use cpus::{assignable_cpus, available_cpus};
 pub use exhaustion::is_local_exhaustion;
 pub use home::{

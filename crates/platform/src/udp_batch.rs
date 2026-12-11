@@ -1,6 +1,7 @@
 //! Several UDP datagrams in one `sendmmsg`, with runs to one destination coalesced into a
 //! `UDP_SEGMENT` message, after sing-tun's `goPacketBatchIO.send`, and in one `recvmmsg`,
-//! after its `goPacketBatchIO.receive` (stack_go_socket_linux.go at 611d83b7).
+//! after its `goPacketBatchIO.receive` (stack_go_socket_linux.go at 611d83b7). macOS's calls
+//! are in `darwin`.
 
 use std::net::SocketAddr;
 
@@ -12,17 +13,17 @@ const MAX_SEGMENTS: usize = 64;
 const MAX_MESSAGE: usize = 65_507;
 pub const UDP_BATCH: usize = 64;
 
-/// A datagram whose framing stays apart from its payload, so sending it joins neither.
+/// A datagram for a connected socket's peer, its framing kept apart from its payload.
 #[derive(Clone, Copy, Debug)]
 pub struct SplitDatagram<'a> {
     pub head: &'a [u8],
     pub body: &'a [u8],
-    pub dst: SocketAddr,
 }
 
 /// A datagram as the `PARTS` iovecs it is sent from.
 trait Wire<const PARTS: usize> {
-    fn dst(&self) -> SocketAddr;
+    /// `None` is the peer the socket is connected to.
+    fn dst(&self) -> Option<SocketAddr>;
     fn parts(&self) -> [&[u8]; PARTS];
 
     fn wire_len(&self) -> usize {
@@ -31,8 +32,8 @@ trait Wire<const PARTS: usize> {
 }
 
 impl Wire<1> for Datagram<'_> {
-    fn dst(&self) -> SocketAddr {
-        self.dst
+    fn dst(&self) -> Option<SocketAddr> {
+        Some(self.dst)
     }
 
     fn parts(&self) -> [&[u8]; 1] {
@@ -41,8 +42,8 @@ impl Wire<1> for Datagram<'_> {
 }
 
 impl Wire<2> for SplitDatagram<'_> {
-    fn dst(&self) -> SocketAddr {
-        self.dst
+    fn dst(&self) -> Option<SocketAddr> {
+        None
     }
 
     fn parts(&self) -> [&[u8]; 2] {
@@ -355,8 +356,8 @@ mod sys {
             }
             let mut start = 0;
             for ((slot, len), &end) in names.iter_mut().zip(&mut name_lens).zip(ends) {
-                if let Some(first) = batch.get(start) {
-                    (*slot, *len) = name(first.dst());
+                if let Some(dst) = batch.get(start).and_then(Wire::dst) {
+                    (*slot, *len) = name(dst);
                 }
                 start = end;
             }
@@ -369,8 +370,10 @@ mod sys {
                 headers.iter_mut().zip(ends).zip(&name_lens).enumerate()
             {
                 let msg = &mut header.msg_hdr;
-                msg.msg_name = name_at.wrapping_add(index).cast();
-                msg.msg_namelen = name_len;
+                if name_len > 0 {
+                    msg.msg_name = name_at.wrapping_add(index).cast();
+                    msg.msg_namelen = name_len;
+                }
                 msg.msg_iov = iov.wrapping_add(start * PARTS);
                 msg.msg_iovlen = ((end - start) * PARTS) as _;
                 if end - start > 1 {
@@ -444,6 +447,7 @@ mod sys {
             batch: &[impl Wire<PARTS>],
         ) -> Vec<Vec<u8>> {
             let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            socket.connect(peer.local_addr().unwrap()).await.unwrap();
             let mut rest = batch;
             while !rest.is_empty() {
                 socket.writable().await.unwrap();
@@ -500,13 +504,13 @@ mod sys {
             let payloads = payloads();
             for coalesce in [true, false] {
                 let gso = UdpGso(AtomicBool::new(coalesce));
-                let (peer, dst) = receiver();
+                let (peer, _) = receiver();
                 let batch: Vec<_> = payloads
                     .iter()
                     .enumerate()
                     .map(|(index, payload)| {
                         let (head, body) = payload.split_at(index % 3 * 11);
-                        SplitDatagram { head, body, dst }
+                        SplitDatagram { head, body }
                     })
                     .collect();
 
@@ -572,13 +576,12 @@ mod sys {
 
         #[test]
         fn a_split_datagram_goes_as_its_head_then_its_body_where_they_lie() {
-            let dst = "10.0.0.1:9".parse().unwrap();
             let heads = [[1u8; 10], [2u8; 10]];
             let bodies = [[3u8; 90], [4u8; 90]];
             let batch: Vec<_> = heads
                 .iter()
                 .zip(&bodies)
-                .map(|(head, body)| SplitDatagram { head, body, dst })
+                .map(|(head, body)| SplitDatagram { head, body })
                 .collect();
 
             assert_eq!(
@@ -645,12 +648,10 @@ mod sys {
 
         #[test]
         fn split_datagrams_a_kernel_will_not_segment_are_sent_one_a_message() {
-            let dst = "10.0.0.1:9".parse().unwrap();
             let body = [0u8; 90];
             let batch = [SplitDatagram {
                 head: &[0u8; 10],
                 body: &body,
-                dst,
             }; 4];
             for (errno, keeps_gso) in [(libc::EMSGSIZE, true), (libc::EINVAL, false)] {
                 let gso = UdpGso::default();
@@ -801,8 +802,9 @@ mod sys {
 }
 
 /// One socket's batched datagram I/O. Linux and Android send with `sendmmsg`, coalescing
-/// runs to one destination with `UDP_SEGMENT`, and receive with `recvmmsg`; macOS only
-/// receives, with `recvmsg_x`. Where [`SENDS`](Self::SENDS) or
+/// runs to one destination with `UDP_SEGMENT`, and receive with `recvmmsg`; macOS receives
+/// with `recvmsg_x`, and sends with `sendmsg_x` on a connected socket only. Where
+/// [`SENDS`](Self::SENDS), [`SENDS_CONNECTED`](Self::SENDS_CONNECTED) or
 /// [`RECEIVES`](Self::RECEIVES) is false, the calls it stands for return `Unsupported`.
 #[derive(Debug, Default)]
 pub struct UdpBatch {
@@ -813,6 +815,11 @@ pub struct UdpBatch {
 impl UdpBatch {
     /// Whether [`send`](Self::send) costs one call for several datagrams.
     pub const SENDS: bool = cfg!(any(target_os = "linux", target_os = "android"));
+    pub const SENDS_CONNECTED: bool = cfg!(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos"
+    ));
     /// Whether [`recv`](Self::recv) takes several datagrams in one call.
     pub const RECEIVES: bool = cfg!(any(
         target_os = "linux",
@@ -838,8 +845,9 @@ impl UdpBatch {
         sys::send_udp_batch(socket, batch, &self.gso)
     }
 
-    /// [`send`](Self::send) for datagrams framed apart from their payloads.
-    pub fn send_split(
+    /// [`send`](Self::send) on a connected socket, for datagrams framed apart from their
+    /// payloads.
+    pub fn send_connected(
         &self,
         socket: &tokio::net::UdpSocket,
         batch: &[SplitDatagram<'_>],
@@ -885,20 +893,37 @@ impl UdpBatch {
     }
 }
 
+#[cfg(target_os = "macos")]
+impl UdpBatch {
+    /// Sends from the front of `batch` on a connected socket, at most [`UDP_BATCH`] datagrams,
+    /// none of them empty, and returns how many left. After an error some may have left too.
+    /// `WouldBlock` clears the socket's write readiness, so the caller polls it again.
+    pub fn send_connected(
+        &self,
+        socket: &tokio::net::UdpSocket,
+        batch: &[SplitDatagram<'_>],
+    ) -> std::io::Result<usize> {
+        darwin::send_udp_connected(socket, batch)
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+impl UdpBatch {
+    pub fn send_connected(
+        &self,
+        _socket: &tokio::net::UdpSocket,
+        _batch: &[SplitDatagram<'_>],
+    ) -> std::io::Result<usize> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+}
+
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 impl UdpBatch {
     pub fn send(
         &self,
         _socket: &tokio::net::UdpSocket,
         _batch: &[Datagram<'_>],
-    ) -> std::io::Result<usize> {
-        Err(std::io::ErrorKind::Unsupported.into())
-    }
-
-    pub fn send_split(
-        &self,
-        _socket: &tokio::net::UdpSocket,
-        _batch: &[SplitDatagram<'_>],
     ) -> std::io::Result<usize> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
@@ -938,6 +963,39 @@ mod tests {
     use std::net::SocketAddr;
 
     use super::*;
+
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[tokio::test]
+    #[allow(clippy::disallowed_methods, reason = "loopback sockets")]
+    async fn a_connected_batch_reaches_the_peer_whole_and_in_order() {
+        let peer = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        socket.connect(peer.local_addr().unwrap()).await.unwrap();
+        let bodies = [[1u8; 1200], [2; 1200], [3; 1200]];
+        let batch = bodies.each_ref().map(|body| SplitDatagram {
+            head: b"head",
+            body,
+        });
+        let io = UdpBatch::default();
+
+        let mut rest = &batch[..];
+        while !rest.is_empty() {
+            socket.writable().await.unwrap();
+            match io.send_connected(&socket, rest) {
+                Ok(sent) => rest = &rest[sent..],
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(err) => panic!("{err}"),
+            }
+        }
+
+        let mut got = [0u8; 2048];
+        for body in &bodies {
+            let received = std::time::Duration::from_secs(10);
+            let received = tokio::time::timeout(received, peer.recv(&mut got));
+            let n = received.await.expect("nothing arrived").unwrap();
+            assert_eq!(got[..n], [&b"head"[..], body].concat());
+        }
+    }
 
     fn to(port: u16, lens: &[usize]) -> Vec<(Vec<u8>, SocketAddr)> {
         let dst = SocketAddr::from(([10, 0, 0, 1], port));
@@ -988,9 +1046,8 @@ mod tests {
 
     #[test]
     fn a_split_datagram_is_planned_by_its_whole_length() {
-        let dst = SocketAddr::from(([10, 0, 0, 1], 1));
         let (head, body) = ([0u8; 10], [0u8; 90]);
-        let split = |head, body| SplitDatagram { head, body, dst };
+        let split = |head, body| SplitDatagram { head, body };
         let batch = [
             split(&head[..], &body[..]),
             split(&head[..], &body[..]),

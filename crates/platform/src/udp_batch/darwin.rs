@@ -1,5 +1,7 @@
-//! Receive only, with `recvmsg_x`, after sing-tun's `goPacketBatchIO.receive`
-//! (stack_go_socket_darwin.go at 95b95fdbf4fc).
+//! Receives with `recvmsg_x`, after sing-tun's `goPacketBatchIO.receive`
+//! (stack_go_socket_darwin.go at 95b95fdbf4fc), and sends on a connected socket with
+//! `sendmsg_x`, after sing's `syscallConnectedPacketBatchWriter`
+//! (common/bufio/packet_batch_msgx_darwin.go at de294b3b5cc2).
 
 use std::io;
 use std::mem::zeroed;
@@ -10,9 +12,68 @@ use concord_common::packet::{RECV_MAX, RECV_SLOT};
 use tokio::io::Interest;
 use tokio::net::UdpSocket;
 
-use super::source;
-use crate::msg_x::{EMPTY_HEADER, MsgHdrX, recvmsg_x};
+use super::{SplitDatagram, UDP_BATCH, source};
+use crate::msg_x::{EMPTY_HEADER, MsgHdrX, recvmsg_x, sendmsg_x};
 use crate::utun::getsockopt_int;
+
+pub(super) fn send_udp_connected(
+    socket: &UdpSocket,
+    batch: &[SplitDatagram<'_>],
+) -> io::Result<usize> {
+    let fd = socket.as_raw_fd();
+    socket.try_io(Interest::WRITABLE, || {
+        send(batch, |headers| sendmsg(fd, headers))
+    })
+}
+
+fn sendmsg(fd: RawFd, headers: &[MsgHdrX]) -> io::Result<usize> {
+    // SAFETY: each header points at two iovecs, and they at payloads, that the caller keeps
+    // alive across the call and the kernel only reads.
+    let sent = unsafe { sendmsg_x(fd, headers.as_ptr(), headers.len() as libc::c_uint, 0) };
+    match usize::try_from(sent) {
+        Ok(0) => Err(io::Error::from_raw_os_error(libc::EIO)),
+        Ok(sent) => Ok(sent),
+        Err(_) => Err(io::Error::last_os_error()),
+    }
+}
+
+/// `call` sends the headers it is given and returns how many datagrams left. A batch the
+/// kernel finds too long is halved, as sing does. A route or policy error on a later datagram
+/// fails the call without saying how many left (xnu-12377.121.6 `sendmsg_x`), so sending the
+/// batch again repeats those.
+fn send(
+    batch: &[SplitDatagram<'_>],
+    mut call: impl FnMut(&[MsgHdrX]) -> io::Result<usize>,
+) -> io::Result<usize> {
+    let batch = batch.get(..UDP_BATCH).unwrap_or(batch);
+    if batch.is_empty() {
+        return Ok(0);
+    }
+    // SAFETY: plain data for which all zeroes is valid; every entry used below is filled in
+    // first.
+    let mut iovecs: [[libc::iovec; 2]; UDP_BATCH] = unsafe { zeroed() };
+    for (vectors, datagram) in iovecs.iter_mut().zip(batch) {
+        for (iovec, part) in vectors.iter_mut().zip([datagram.head, datagram.body]) {
+            iovec.iov_base = part.as_ptr().cast_mut().cast();
+            iovec.iov_len = part.len();
+        }
+    }
+    let mut headers = [EMPTY_HEADER; UDP_BATCH];
+    for (header, vectors) in headers.iter_mut().zip(&mut iovecs).take(batch.len()) {
+        header.msg_iov = vectors.as_mut_ptr();
+        header.msg_iovlen = 2;
+    }
+    let mut count = batch.len();
+    loop {
+        match call(headers.get(..count).unwrap_or_default()) {
+            Err(err) if err.raw_os_error() == Some(libc::EINTR) => {}
+            Err(err) if err.raw_os_error() == Some(libc::EMSGSIZE) && count > 1 => {
+                count = count.div_ceil(2);
+            }
+            sent => return sent,
+        }
+    }
+}
 
 pub(super) fn recv_udp_batch(socket: &UdpSocket, batch: &mut RecvBatch) -> io::Result<()> {
     let fd = socket.as_raw_fd();
@@ -137,6 +198,59 @@ mod tests {
         .await
         .expect("every datagram arrives");
         got
+    }
+
+    fn datagrams(count: usize) -> Vec<SplitDatagram<'static>> {
+        let datagram = SplitDatagram {
+            head: b"head",
+            body: b"body",
+        };
+        vec![datagram; count]
+    }
+
+    #[test]
+    fn a_batch_too_long_for_one_call_is_halved_until_it_goes() {
+        let mut calls = Vec::new();
+        let sent = send(&datagrams(9), |headers| {
+            calls.push(headers.len());
+            match headers.len() {
+                3.. => Err(io::Error::from_raw_os_error(libc::EMSGSIZE)),
+                len => Ok(len),
+            }
+        });
+
+        assert_eq!(sent.unwrap(), 2);
+        assert_eq!(calls, [9, 5, 3, 2]);
+    }
+
+    #[test]
+    fn a_single_datagram_too_long_and_any_other_error_are_returned() {
+        for (count, errno) in [(1, libc::EMSGSIZE), (4, libc::ECONNREFUSED)] {
+            let mut calls = 0;
+            let sent = send(&datagrams(count), |_| {
+                calls += 1;
+                Err(io::Error::from_raw_os_error(errno))
+            });
+
+            assert_eq!(sent.unwrap_err().raw_os_error(), Some(errno));
+            assert_eq!(calls, 1);
+        }
+    }
+
+    #[test]
+    fn an_interrupted_send_is_retried_and_names_no_destination() {
+        let mut calls = 0;
+        let sent = send(&datagrams(UDP_BATCH + 5), |headers| {
+            calls += 1;
+            if calls == 1 {
+                return Err(io::Error::from_raw_os_error(libc::EINTR));
+            }
+            assert!(headers.iter().all(|header| header.msg_name.is_null()));
+            Ok(headers.len())
+        });
+
+        assert_eq!(sent.unwrap(), UDP_BATCH);
+        assert_eq!(calls, 2);
     }
 
     #[tokio::test]

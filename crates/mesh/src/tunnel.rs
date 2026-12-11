@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use concord_common::mesh::MeshLogin;
+use concord_common::mesh::{MeshLogin, ask_completed};
 use concord_common::sync::lock;
 use concord_common::{Initiator, IpVersion, LookupIps, RawSocket, Tasks};
 use concord_platform::Platform;
@@ -624,11 +624,19 @@ impl Tunnel {
         &self,
         rev: u64,
         host: &str,
+        completions: &[String],
     ) -> Result<LookupIps, ExchangeErr> {
         let ask = |rtype| async move {
-            let (id, wire) = dns::query(host, rtype).map_err(ExchangeErr::Io)?;
-            let answer = self.exchange_admitted(rev, &wire).await?;
-            Ok::<_, ExchangeErr>(dns::parse(&answer, id).map(|a| a.ips).unwrap_or_default())
+            let one = |name: String| async move {
+                let (id, wire) = dns::query(&name, rtype).map_err(ExchangeErr::Io)?;
+                let answer = self.exchange_admitted(rev, &wire).await?;
+                dns::parse(&answer, id)
+                    .ok_or_else(|| ExchangeErr::Io(io::ErrorKind::InvalidData.into()))
+            };
+            let found = |answer: &dns::Answer| !answer.nxdomain;
+            ask_completed(host, completions.to_vec(), found, one)
+                .await
+                .map(|answer| answer.ips)
         };
         let (v4, v6) = tokio::join!(ask(RecordType::A), ask(RecordType::AAAA));
         if matches!(v4, Err(ExchangeErr::StaleRev)) || matches!(v6, Err(ExchangeErr::StaleRev)) {

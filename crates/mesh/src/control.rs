@@ -126,7 +126,7 @@ impl Digest {
     pub(crate) fn status(&self, login: Option<&MeshLogin>) -> MeshStatus {
         let state = match self.state.as_str() {
             _ if login.is_some() => MeshState::NeedsLogin,
-            "Running" => MeshState::Running,
+            "Running" if self.running() => MeshState::Running,
             "NeedsLogin" => MeshState::NeedsLogin,
             "NeedsMachineAuth" => MeshState::NeedsApproval,
             "Stopped" => MeshState::Stopped,
@@ -170,6 +170,14 @@ mod tests {
 
     fn digest(value: serde_json::Value) -> Digest {
         serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn a_node_without_an_address_of_its_own_is_not_shown_as_running() {
+        let waiting = digest(json!({"state": "Running"}));
+        assert_eq!(waiting.status(None).state, MeshState::Starting);
+        let up = digest(json!({"state": "Running", "self": {"id": "s", "addrs": ["100.64.0.1"]}}));
+        assert_eq!(up.status(None).state, MeshState::Running);
     }
 
     #[test]
@@ -218,7 +226,12 @@ mod tests {
 
     #[test]
     fn each_node_state_reads_as_what_the_user_has_to_do() {
-        let state = |name: &str| digest(json!({"state": name})).status(None).state;
+        let state = |name: &str| {
+            let own = json!({"id": "s", "addrs": ["100.64.0.1"]});
+            digest(json!({"state": name, "self": own}))
+                .status(None)
+                .state
+        };
         assert_eq!(state("Running"), MeshState::Running);
         assert_eq!(state("NeedsLogin"), MeshState::NeedsLogin);
         assert_eq!(state("NeedsMachineAuth"), MeshState::NeedsApproval);

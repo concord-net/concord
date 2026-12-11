@@ -44,9 +44,14 @@ use crate::slot_view::WaitDrainingHook;
 use crate::slot_view::bump_watch;
 #[cfg(test)]
 use crate::slot_view::{canonical_dir_key, wait_stopped};
-use crate::tailnet::{Snapshot, Tailnet};
+#[cfg(test)]
+use crate::tailnet::Snapshot;
+use crate::tailnet::Tailnet;
 use crate::tunnel::Start;
 
+#[cfg(any(test, feature = "test-support"))]
+#[path = "service_active.rs"]
+mod active;
 #[path = "service_stage.rs"]
 mod stage;
 
@@ -535,10 +540,6 @@ impl Mesh {
         self.drained().await;
     }
 
-    pub fn link_changed(&self) {
-        self.inner.active.load().link_changed(&*self.platform);
-    }
-
     fn outbound_for(&self, slot: TailnetSlot) -> Arc<dyn Outbound> {
         Arc::new(TailscaleOutbound {
             slot,
@@ -554,24 +555,8 @@ impl Mesh {
         })
     }
 
-    pub fn outbound(self: &Arc<Self>) -> Arc<dyn Outbound> {
-        self.outbound_for((**self.inner.active.load()).clone())
-    }
-
-    pub fn snapshot(&self) -> Arc<Snapshot> {
-        self.inner.active.load().snapshot()
-    }
-
     pub fn watch(&self) -> watch::Receiver<u64> {
         self.inner.changes.subscribe()
-    }
-
-    pub fn configured(&self) -> bool {
-        lock(&self.inner.current).spec.is_some()
-    }
-
-    pub fn running(&self) -> bool {
-        self.inner.active.load().is_running()
     }
 
     pub fn error(&self) -> Option<String> {

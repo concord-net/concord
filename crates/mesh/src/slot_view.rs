@@ -556,13 +556,7 @@ impl PublishedView {
                     } else {
                         NameVerdict::Refuse
                     }
-                } else if !self.needs_login
-                    && remembered
-                    && matches!(
-                        self.claims,
-                        ClaimsState::Unsettled | ClaimsState::PendingRestart
-                    )
-                {
+                } else if remembered && self.awaits_netmap() {
                     NameVerdict::Wait {
                         rev: self.rev,
                         guarded: false,
@@ -571,37 +565,30 @@ impl PublishedView {
                     NameVerdict::NotMine
                 }
             }
-            Authority::Own => match self.claims {
-                ClaimsState::PendingRestart => {
-                    if remembered {
-                        NameVerdict::Wait {
-                            rev: self.rev,
-                            guarded: false,
-                        }
-                    } else {
-                        NameVerdict::NotMine
+            Authority::Own => {
+                if direct && self.claims != ClaimsState::PendingRestart {
+                    NameVerdict::Answer(permit)
+                } else if remembered && self.awaits_netmap() {
+                    NameVerdict::Wait {
+                        rev: self.rev,
+                        guarded: false,
                     }
+                } else {
+                    NameVerdict::NotMine
                 }
-                ClaimsState::Unsettled => {
-                    if direct {
-                        NameVerdict::Answer(permit)
-                    } else if remembered {
-                        NameVerdict::Wait {
-                            rev: self.rev,
-                            guarded: false,
-                        }
-                    } else {
-                        NameVerdict::NotMine
-                    }
-                }
-                ClaimsState::Settled | ClaimsState::Frozen => {
-                    if direct {
-                        NameVerdict::Answer(permit)
-                    } else {
-                        NameVerdict::NotMine
-                    }
-                }
-            },
+            }
+        }
+    }
+
+    fn awaits_netmap(&self) -> bool {
+        let unsaid = matches!(
+            self.claims,
+            ClaimsState::Unsettled | ClaimsState::PendingRestart
+        );
+        match self.authority {
+            Authority::Own => unsaid,
+            Authority::Guarded { .. } => unsaid && !self.needs_login,
+            Authority::Frozen(_) => false,
         }
     }
 
@@ -651,22 +638,9 @@ impl PublishedView {
         }
     }
 
+    /// Whether `judge_name` or `judge_addr` can still answer `Wait`.
     pub(crate) fn is_waiting(&self) -> bool {
-        match &self.authority {
-            Authority::Frozen(_) => false,
-            Authority::Guarded { .. } => {
-                self.waiting_guarded
-                    || (!self.needs_login
-                        && matches!(
-                            self.claims,
-                            ClaimsState::Unsettled | ClaimsState::PendingRestart
-                        ))
-            }
-            Authority::Own => matches!(
-                self.claims,
-                ClaimsState::Unsettled | ClaimsState::PendingRestart
-            ),
-        }
+        self.waiting_guarded || self.awaits_netmap()
     }
 }
 
@@ -741,5 +715,66 @@ impl StagedGuard {
 impl Drop for StagedGuard {
     fn drop(&mut self) {
         self.disarm();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `settled` returns on `is_waiting`, so it has to hold exactly while some name is told to
+    /// wait.
+    #[test]
+    fn a_view_is_waiting_exactly_while_some_name_is_told_to_wait() {
+        let frozen = Arc::new(FrozenClaims {
+            layers: Vec::new(),
+            names: vec!["before.test".into()],
+        });
+        let authorities = [
+            Authority::Own,
+            Authority::Guarded {
+                frozen: frozen.clone(),
+                origin: GuardOrigin::Restart,
+            },
+            Authority::Frozen(frozen),
+        ];
+        let claims = [
+            ClaimsState::Unsettled,
+            ClaimsState::Settled,
+            ClaimsState::PendingRestart,
+            ClaimsState::Frozen,
+        ];
+        let mut waited = 0;
+        for authority in &authorities {
+            for claims in claims {
+                for (active, needs_login) in
+                    [(false, false), (false, true), (true, false), (true, true)]
+                {
+                    let guarded = matches!(authority, Authority::Guarded { .. });
+                    let view = PublishedView {
+                        generation: 1,
+                        rev: 1,
+                        ready_stack_id: None,
+                        claims,
+                        authority: authority.clone(),
+                        waiting_guarded: active && guarded && !needs_login,
+                        needs_login,
+                        status: ViewStatus::Digest,
+                        snapshot: Arc::default(),
+                        remembered_suffixes: Arc::new(vec!["remembered.test".into()]),
+                    };
+                    let told = ["a.remembered.test", "before.test", "other.test"]
+                        .iter()
+                        .any(|host| matches!(view.judge_name(host), NameVerdict::Wait { .. }));
+                    assert_eq!(
+                        view.is_waiting(),
+                        told,
+                        "{authority:?} {claims:?} active={active} needs_login={needs_login}"
+                    );
+                    waited += usize::from(told);
+                }
+            }
+        }
+        assert!(waited > 0);
     }
 }

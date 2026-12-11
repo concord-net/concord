@@ -46,7 +46,9 @@ impl fmt::Display for Refused {
 impl std::error::Error for Refused {}
 
 #[cfg(feature = "io")]
-pub use claims::{MeshClaims, NameClaim, NameClaimOutcome, policy_for, resolve_name_claim};
+pub use claims::{
+    MeshClaims, NameClaim, NameClaimOutcome, ask_completed, policy_for, resolve_name_claim,
+};
 #[cfg(feature = "io")]
 pub use control::{
     CONTROL_TIMEOUT, MeshControl, MeshLogin, MeshPath, MeshPeer, MeshPing, MeshState, MeshStatus,
@@ -112,6 +114,28 @@ mod claims {
 
         /// Returns once the network has said what it holds, however long that takes.
         async fn settled(&self);
+    }
+
+    /// Asks as each of `completions` until `found` accepts an answer, else keeps the last. A
+    /// name with completions is never asked bare, as in sing-box's `exchangeWithSearchDomains`.
+    pub async fn ask_completed<T, E, F>(
+        host: &str,
+        completions: Vec<String>,
+        found: impl Fn(&T) -> bool,
+        ask: impl Fn(String) -> F,
+    ) -> Result<T, E>
+    where
+        F: Future<Output = Result<T, E>>,
+    {
+        let mut names = completions.into_iter();
+        let mut answer = ask(names.next().unwrap_or_else(|| host.to_string())).await;
+        for name in names {
+            if matches!(&answer, Ok(answer) if found(answer)) {
+                break;
+            }
+            answer = ask(name).await;
+        }
+        answer
     }
 
     /// Settled outcome of waiting on a tailnet name claim up to a deadline.

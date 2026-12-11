@@ -23,7 +23,7 @@ use crate::slot_view::{
     ClaimsState, ClosePlan, FailedClaims, LiveClaims, NodeIdentity, SlotEffect, SlotPhase,
     StepOutcome, TunnelState, advance_target_ver, bump_watch,
 };
-use crate::tailnet::{Snapshot, Tailnet};
+use crate::tailnet::Tailnet;
 use crate::tunnel::Tunnel;
 
 /// Per-profile tailnet generation: sole lifecycle authority binding node phase, tunnel readiness,
@@ -729,6 +729,10 @@ struct SlotInner {
 #[path = "slot_access.rs"]
 mod access;
 pub(crate) use access::{ScopedClaims, SlotDeferred, TunnelGenErr};
+
+#[path = "slot_names.rs"]
+mod names;
+pub(crate) use names::NameErr;
 
 #[cfg(test)]
 #[path = "slot_tests.rs"]

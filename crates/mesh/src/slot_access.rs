@@ -10,7 +10,6 @@ use concord_platform::Platform;
 use tokio::sync::watch;
 
 use super::*;
-use crate::tunnel::{DNS_TIMEOUT, ExchangeErr};
 
 #[derive(Debug)]
 pub(crate) enum TunnelGenErr {
@@ -366,6 +365,7 @@ impl TailnetSlot {
         lock(&self.0.state).tailnet.current_suffixes()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn is_running(&self) -> bool {
         let phase = &lock(&self.0.state).phase;
         phase.is_active() || phase.is_closing()
@@ -487,7 +487,8 @@ impl TailnetSlot {
         self.0.view.load_full()
     }
 
-    pub(crate) fn snapshot(&self) -> Arc<Snapshot> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn snapshot(&self) -> Arc<crate::tailnet::Snapshot> {
         self.0.view.load().snapshot.clone()
     }
 
@@ -613,52 +614,6 @@ impl TailnetSlot {
                 return;
             }
             notified.await;
-        }
-    }
-
-    /// Unified DNS query entry point (`§13.7 ③.2` / `MeshClaims::answer`): judges `host` on
-    /// `PublishedView`, waits or refuses fail-closed, and checks the permitted generation when
-    /// borrowing its tunnel. Gate 2 checks the revision at submission; drift triggers re-judgment.
-    pub(crate) async fn answer(&self, host: &str, query: &[u8]) -> io::Result<Vec<u8>> {
-        let deadline = tokio::time::Instant::now() + DNS_TIMEOUT;
-        loop {
-            let view = self.0.view.load_full();
-            match view.judge_name(host).held() {
-                Some(HeldName::Answer(permit)) => {
-                    let left = deadline.saturating_duration_since(tokio::time::Instant::now());
-                    if left.is_zero() {
-                        return Err(io::Error::from(io::ErrorKind::TimedOut));
-                    }
-                    let tunnel = match self.tunnel_for_gen(permit.generation, left).await {
-                        Ok(tunnel) => tunnel,
-                        Err(TunnelGenErr::GenChanged) => {
-                            self.wait_view_after(permit.rev, deadline).await?;
-                            continue;
-                        }
-                        Err(TunnelGenErr::Io(err)) => return Err(err),
-                    };
-                    match tunnel.exchange_admitted(permit.rev, query).await {
-                        Ok(ans) => return Ok(ans),
-                        Err(ExchangeErr::StaleRev) => {
-                            self.wait_view_after(permit.rev, deadline).await?;
-                            continue;
-                        }
-                        Err(ExchangeErr::Io(err)) => return Err(err),
-                    }
-                }
-                Some(HeldName::Refuse) => {
-                    return Err(self.refuse_error("tailnet name is currently unavailable"));
-                }
-                Some(HeldName::Wait(rev)) => {
-                    self.wait_view_after(rev, deadline).await?;
-                }
-                None => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::NotConnected,
-                        "tailnet no longer claims this name",
-                    ));
-                }
-            }
         }
     }
 

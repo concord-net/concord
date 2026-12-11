@@ -674,6 +674,65 @@ async fn a_compressed_body_goes_on_as_it_came_unless_a_script_changes_it() {
 }
 
 #[tokio::test]
+async fn a_compressed_body_goes_on_with_its_trailers_or_those_a_script_gives() {
+    let wire = gzipped(&[b'a'; 400]);
+    let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = origin.local_addr().unwrap();
+    let served = wire.clone();
+    tokio::spawn(async move {
+        loop {
+            let (mut socket, _) = origin.accept().await.unwrap();
+            read_request_head(&mut socket).await;
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nTransfer-Encoding: chunked\r\n\
+                 Trailer: x-sum\r\nConnection: close\r\n\r\n{:x}\r\n",
+                served.len()
+            );
+            let reply = [head.as_bytes(), &served, b"\r\n0\r\nx-sum: came\r\n\r\n"].concat();
+            socket.write_all(&reply).await.unwrap();
+            socket.shutdown().await.unwrap();
+        }
+    });
+    let acts = sync_program(|invocation| {
+        let url = &invocation.request.as_ref().unwrap().url;
+        let trailers = url
+            .ends_with("/replaced")
+            .then(|| [("x-sum".to_string(), vec!["replaced".to_string()])].into());
+        Ok(ScriptResult {
+            trailers,
+            ..ScriptResult::default()
+        })
+    });
+    let mut runtime = FakeRuntime::default();
+    runtime.0.insert("acts".into(), acts);
+    let rig = rig_dialing(address, Some(Arc::new(runtime) as Arc<dyn ScriptRuntime>));
+    write_scripts(&rig, &["acts"]);
+    let errors = rig
+        .config(config(json!([
+            r"R = type=http-response,pattern=^http://example\.test/,requires-body=1,script-path=acts.js",
+        ])))
+        .await;
+    assert!(errors.is_empty(), "{errors:?}");
+    for (path, sum) in [("/kept", "came"), ("/replaced", "replaced")] {
+        let request = format!(
+            "GET {path} HTTP/1.1\r\nHost: example.test\r\nTE: trailers\r\nConnection: close\r\n\r\n"
+        );
+        let got = wire_exchange(&rig, request).await;
+        let (head, body) = split_head(&got);
+        assert!(head.contains("content-encoding: gzip"), "{path}: {head}");
+        assert!(
+            body.windows(wire.len()).any(|part| part == wire),
+            "{path}: not the bytes that came"
+        );
+        let end = String::from_utf8_lossy(body).to_ascii_lowercase();
+        assert!(
+            end.ends_with(&format!("\r\n0\r\nx-sum: {sum}\r\n\r\n")),
+            "{path}: {end:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_compressed_body_keeps_the_coding_the_sender_may_send() {
     let binary = gzipped(&[0xff; 64]);
     let text = gzipped(b"text");
